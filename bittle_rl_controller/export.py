@@ -1,0 +1,350 @@
+"""Export a trained run for the on-robot firmware.
+
+    python -m bittle_rl_controller.export --run runs/my_walk [--ckpt N]
+        [--header firmware/bittle_rl_dualshock/policy_weights.h] [--cmd-vx-back-max 0.10]
+
+Writes
+    <run>/export/policy.bin   binary for the upload to the developer firmware (`U` command, LittleFS)
+    <run>/export/policy.npz   the network weights
+    <run>/export/export.json  constants + checks report
+    --header                  compiled-in policy (default: the DualShock firmware's policy_weights.h)
+
+Header and bin are produced from the same `PolicyPack`, so they cannot drift apart. Every
+constant the firmware needs comes from the trained run (env.py constants + snapshot MJCF);
+nothing policy-specific is hardcoded in the firmware any more.
+
+policy.bin layout (little endian), version 2 (v2 added joint_min/max_deg):
+    char[4] magic "BRLP" | u16 version | u16 obs | u16 act | u16 n_layers
+    u32 layer_in[n_layers] | u32 layer_out[n_layers]
+    f32 default_angles_deg[8] | f32 joint_range_deg[8]
+    f32 joint_min_deg[8] | f32 joint_max_deg[8] | f32 bound_ang_deg | f32 ang_factor
+    f32 joint_vel_max | f32 sim_kp | f32 sim_forcerange | f32 sim_damping
+    f32 sim_frictionloss | f32 sim_dt | u32 sim_nframes | f32 sim_inertia[8]
+    char[32] policy_name (NUL padded) | u32 n_test
+    per layer: f32 W[in*out] (W[i*out+j]) | f32 b[out]
+    f32 test_obs[n_test*obs] | f32 test_act[n_test*act]
+    u32 crc32 of everything before it (zlib.crc32)
+"""
+import argparse
+import dataclasses
+import json
+import os
+import struct
+import zlib
+from typing import List, Tuple
+
+import numpy as np
+
+PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(PKG_DIR)
+DEFAULT_HEADER = os.path.join(ROOT, "firmware", "bittle_rl_dualshock", "policy_weights.h")
+MAGIC, VERSION = b"BRLP", 2
+NAME_LEN = 32
+FIRMWARE_BLOB_MAX = 69632      # POLICY_BLOB_MAX in bittle_rl_dev.ino
+TEST_STEPS = (0, 50, 125, 249)
+FIRMWARE_OBS_SIZE = 39
+
+
+@dataclasses.dataclass
+class PolicyPack:
+    name: str
+    layers: List[Tuple[np.ndarray, np.ndarray]]   # (W[in, out], b[out]) float32
+    cfg: dict                                      # firmware constants, see firmware_model
+    test_obs: np.ndarray                           # (n, obs)
+    test_act: np.ndarray                           # (n, act)
+    ik: dict = None                                # IK gait layer settings (rate limits, command ranges)
+
+    @property
+    def obs_size(self):
+        return self.layers[0][0].shape[0]
+
+    @property
+    def act_size(self):
+        return self.layers[-1][0].shape[1] // 2
+
+
+# --------------------------------------------------------------------------- gather
+def firmware_constants(xml_path, default_pose_deg, joint_range_deg):
+    """Constants of the firmware observation/actuator model, from env.py, the run's MJCF and the
+    run's default pose / joint range."""
+    from . import physics
+    from .env import ANG_FACTOR, BOUND_ANG_DEG, JOINT_MAX_DEG, JOINT_MIN_DEG, JOINT_VEL_MAX, PERIOD, check_pose_range
+
+    pose_deg, range_deg = check_pose_range(default_pose_deg, joint_range_deg)
+
+    m, d = physics.load(xml_path)
+    kp = {float(m.actuator_gainprm[a, 0]) for a in range(m.nu)}
+    force = {float(m.actuator_forcerange[a, 1]) for a in range(m.nu)}
+    hinge = [m.jnt_dofadr[m.joint(n).id] for n in physics.JOINT_NAMES]
+    damping = {float(m.dof_damping[v]) for v in hinge}
+    fric = {float(m.dof_frictionloss[v]) for v in hinge}
+    kv = {float(-m.actuator_biasprm[a, 2]) for a in range(m.nu)}
+    for label, vals in (("kp", kp), ("forcerange", force), ("damping", damping), ("frictionloss", fric)):
+        if len(vals) != 1:
+            raise ValueError(f"firmware assumes one {label} for all joints, MJCF has {sorted(vals)}")
+    if kv != {0.0}:
+        raise ValueError(f"firmware SimActuator has no actuator kv, MJCF has {sorted(kv)}")
+    inertia = physics.joint_inertia(m, d, pose=dict(zip(physics.JOINT_NAMES, np.deg2rad(pose_deg))))
+    return {
+        "default_angles_deg": np.array(pose_deg, dtype=float),
+        "joint_range_deg": np.array(range_deg, dtype=float),
+        "joint_min_deg": np.array(JOINT_MIN_DEG, dtype=float),
+        "joint_max_deg": np.array(JOINT_MAX_DEG, dtype=float),
+        "bound_ang_deg": float(BOUND_ANG_DEG),
+        "ang_factor": float(ANG_FACTOR),
+        "joint_vel_max": float(JOINT_VEL_MAX),
+        "sim_kp": kp.pop(),
+        "sim_forcerange": force.pop(),
+        "sim_damping": damping.pop(),
+        "sim_frictionloss": fric.pop(),
+        "sim_dt": float(m.opt.timestep),
+        "sim_nframes": int(round(PERIOD / m.opt.timestep)),
+        "sim_inertia": np.array([inertia[n]["link"] + inertia[n]["armature"] for n in physics.JOINT_NAMES]),
+    }
+
+
+def build_pack(run_dir, ckpt=None):
+    from brax.io import model as brax_model
+
+    from . import evaluate
+    from . import firmware_model as fm
+    from .env import model_pose_range
+
+    cfg, params_path, xml = evaluate.load_run(run_dir, ckpt)
+    if cfg["ppo"].get("normalize_observations"):
+        raise ValueError("run used observation normalisation; the firmware does not implement it")
+    if cfg["network"]["activation"] != "leaky_relu":
+        raise ValueError(f"firmware implements leaky_relu only, run used {cfg['network']['activation']}")
+    c, mdl = cfg["command"], cfg["model"]
+    if abs(float(c["obs_scale"]) - fm.CMD_OBS_SCALE) > 1e-9:
+        raise ValueError(f"command.obs_scale {c['obs_scale']} != firmware CMD_OBS_SCALE {fm.CMD_OBS_SCALE}")
+    if abs(float(c["yaw_obs_scale"]) - fm.YAW_OBS_SCALE) > 1e-9:
+        raise ValueError(f"command.yaw_obs_scale {c['yaw_obs_scale']} != firmware YAW_OBS_SCALE {fm.YAW_OBS_SCALE}")
+    if float(c["curv_max"]) > fm.CMD_CURV_MAX + 1e-9:
+        print(f"WARNING: trained curvature {c['curv_max']} > firmware clamp {fm.CMD_CURV_MAX}")
+
+    policy = brax_model.load_params(params_path)[1]["params"]
+    names = sorted(policy, key=lambda k: int(k.split("_")[1]))
+    layers = [(np.asarray(policy[n]["kernel"], np.float32), np.asarray(policy[n]["bias"], np.float32))
+              for n in names]
+    for (w0, _), (w1, _) in zip(layers, layers[1:]):
+        assert w0.shape[1] == w1.shape[0], "layer sizes do not chain"
+
+    # Test vectors for the on-device self-test: the first steps plus the middle of every segment
+    prog = evaluate.PROGRAM_DEFAULT
+    sched = evaluate.program_schedule(prog[0], *prog[1:])
+    r = evaluate.rollout(cfg, params_path, xml, cmd_schedule=sched)
+    mids = [int((e[0] + prog[0] / 2) / 0.02) for e in sched]
+    idx = sorted({t for t in (*TEST_STEPS, *mids) if t < len(r["obs"])})
+    ik = {"rate_s": float(mdl["ik_param_rate_s"]), "phase_shift": float(mdl["ik_phase_shift"]),
+          "phase_shift_rate_s": float(mdl["ik_phase_shift_rate_s"]),
+          "cmd_vx_max": float(c["vx_range"][1]),
+          # backward top speed [m/s, > 0]: -min(vx_back_range); 0.05 (the firmware default) if none
+          "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05]))}
+    step = f"@{ckpt}" if ckpt else ""
+    name = f"{cfg.get('run_name', os.path.basename(run_dir.rstrip('/')))}{step}"[:NAME_LEN - 1]
+    pack = PolicyPack(name=name, layers=layers, cfg=firmware_constants(xml, *model_pose_range(cfg)),
+                      test_obs=np.asarray(r["obs"][idx], np.float32),
+                      test_act=np.asarray(r["act_raw"][idx], np.float32), ik=ik)
+    return pack, r
+
+
+# --------------------------------------------------------------------------- writers
+def pack_bin(pack: PolicyPack) -> bytes:
+    c = pack.cfg
+    out = [MAGIC, struct.pack("<HHHH", VERSION, pack.obs_size, pack.act_size, len(pack.layers))]
+    out.append(struct.pack(f"<{len(pack.layers)}I", *[w.shape[0] for w, _ in pack.layers]))
+    out.append(struct.pack(f"<{len(pack.layers)}I", *[w.shape[1] for w, _ in pack.layers]))
+    out.append(np.asarray(c["default_angles_deg"], "<f4").tobytes())
+    out.append(np.asarray(c["joint_range_deg"], "<f4").tobytes())
+    out.append(np.asarray(c["joint_min_deg"], "<f4").tobytes())
+    out.append(np.asarray(c["joint_max_deg"], "<f4").tobytes())
+    out.append(struct.pack("<8f", c["bound_ang_deg"], c["ang_factor"], c["joint_vel_max"], c["sim_kp"],
+                           c["sim_forcerange"], c["sim_damping"], c["sim_frictionloss"], c["sim_dt"]))
+    out.append(struct.pack("<I", c["sim_nframes"]))
+    out.append(np.asarray(c["sim_inertia"], "<f4").tobytes())
+    out.append(pack.name.encode()[:NAME_LEN - 1].ljust(NAME_LEN, b"\0"))
+    out.append(struct.pack("<I", len(pack.test_obs)))
+    for w, b in pack.layers:
+        out.append(np.ascontiguousarray(w, "<f4").tobytes())   # row-major [in][out] == W[i*out+j]
+        out.append(np.asarray(b, "<f4").tobytes())
+    out.append(np.asarray(pack.test_obs, "<f4").tobytes())
+    out.append(np.asarray(pack.test_act, "<f4").tobytes())
+    body = b"".join(out)
+    return body + struct.pack("<I", zlib.crc32(body))
+
+
+def _cf(v):
+    """C float literal: 9 significant digits, always with '.' or exponent (51 -> 51.0f)."""
+    t = f"{float(v):.9g}"
+    if not any(ch in t for ch in ".en"):
+        t += ".0"
+    return t + "f"
+
+
+def _c_array(ctype, name, values, per_line=8):
+    vals = [_cf(v) if ctype == "float" else str(int(v)) for v in np.ravel(values)]
+    lines = [", ".join(vals[i:i + per_line]) for i in range(0, len(vals), per_line)]
+    return f"static const {ctype} {name}[{len(vals)}] = {{\n  " + ",\n  ".join(lines) + "\n};\n"
+
+
+def write_header(pack: PolicyPack, path, source=""):
+    c = pack.cfg
+    n_params = sum(w.size + b.size for w, b in pack.layers)
+    arch = " -> ".join([str(pack.obs_size)] + [str(w.shape[1]) for w, _ in pack.layers])
+    parts = [
+        "// AUTO-GENERATED by bittle_rl_controller/export.py -- do not edit.",
+        f"// Policy: {pack.name}   ({source})",
+        f"// Architecture: {arch} (leaky_relu 0.01; tanh on the first {pack.act_size} outputs)",
+        f"// Params: {n_params:,} ({n_params * 4:,} bytes)",
+        "#pragma once",
+        "",
+        f"#define POLICY_FORMAT_VERSION {VERSION}",
+        f"#define POLICY_OBS_SIZE {pack.obs_size}",
+        f"#define POLICY_ACT_SIZE {pack.act_size}",
+        f"#define POLICY_NUM_LAYERS {len(pack.layers)}",
+        f'#define POLICY_NAME "{pack.name}"',
+        f"#define POLICY_N_TEST {len(pack.test_obs)}",
+        "// IK gait layer (policy_core.h): the 13 outputs steer the gait, which gives the joint targets",
+        "#define POLICY_IK 1",
+        "#define IK_FEEDFORWARD 1",
+        f"#define IK_PARAM_RATE_S {_cf(pack.ik['rate_s'])}",
+        "#define IK_PHASE_SHIFT_ON 1",
+        f"#define IK_PHASE_SHIFT {_cf(pack.ik['phase_shift'])}",
+        f"#define IK_PHASE_SHIFT_RATE_S {_cf(pack.ik['phase_shift_rate_s'])}",
+        "#define IK_GAIT_FAMILY 1   // swing fraction, rear lag (walk..trot), T 0.4..2.5 s",
+        f"#define POLICY_CMD_VX_MAX {pack.ik['cmd_vx_max']:.3f}   // trained forward speed range top [m/s]",
+        f"#define POLICY_CMD_VX_BACK_MAX {pack.ik['cmd_vx_back_max']:.3f}   // backward top speed: firmware clamp + pad full stick [m/s]",
+        "",
+        "// ---- firmware observation / actuator model constants (from the trained run) ----",
+        _c_array("float", "POL_DEFAULT_ANGLES_DEG", c["default_angles_deg"]),
+        _c_array("float", "POL_JOINT_RANGE_DEG", c["joint_range_deg"]),
+        _c_array("float", "POL_JOINT_MIN_DEG", c["joint_min_deg"]),
+        _c_array("float", "POL_JOINT_MAX_DEG", c["joint_max_deg"]),
+        f"static const float POL_BOUND_ANG_DEG = {_cf(c['bound_ang_deg'])};",
+        f"static const float POL_ANG_FACTOR = {_cf(c['ang_factor'])};",
+        f"static const float POL_JOINT_VEL_MAX = {_cf(c['joint_vel_max'])};",
+        f"static const float POL_SIM_KP = {_cf(c['sim_kp'])};",
+        f"static const float POL_SIM_FORCERANGE = {_cf(c['sim_forcerange'])};",
+        f"static const float POL_SIM_DAMPING = {_cf(c['sim_damping'])};",
+        f"static const float POL_SIM_FRICTIONLOSS = {_cf(c['sim_frictionloss'])};",
+        f"static const float POL_SIM_DT = {_cf(c['sim_dt'])};",
+        f"static const int POL_SIM_NFRAMES = {c['sim_nframes']};",
+        _c_array("float", "POL_SIM_INERTIA", c["sim_inertia"]),
+        "// ---- network ----",
+        _c_array("int", "LAYER_IN", [w.shape[0] for w, _ in pack.layers]),
+        _c_array("int", "LAYER_OUT", [w.shape[1] for w, _ in pack.layers]),
+    ]
+    for k, (w, b) in enumerate(pack.layers):
+        parts.append(_c_array("float", f"L{k}_W", w))
+        parts.append(_c_array("float", f"L{k}_B", b))
+    parts.append("// ---- golden vectors for the on-device self-test (`X` command) ----")
+    parts.append(_c_array("float", "TEST_OBS", pack.test_obs))
+    parts.append(_c_array("float", "TEST_ACT", pack.test_act))
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(parts))
+
+
+def joint_range_report(pack: PolicyPack, rollout):
+    """Commanded joint angles of a sim rollout vs the firmware's servo clamps."""
+    from . import firmware_model as fm
+
+    cmd = fm.joint_targets_deg(rollout["act"], pack.cfg)
+    lo, hi = cmd.min(0), cmd.max(0)
+    names = ["LF_shoulder", "LF_elbow", "RF_shoulder", "RF_elbow", "LB_hip", "LB_knee", "RB_hip", "RB_knee"]
+    rep = []
+    for i, n in enumerate(names):
+        cl, ch = fm.FIRMWARE_CLAMP_DEG[i]
+        frac = float(np.mean((cmd[:, i] < cl) | (cmd[:, i] > ch)))
+        rep.append({"joint": n, "sim_min_deg": float(lo[i]), "sim_max_deg": float(hi[i]),
+                    "firmware_clamp_deg": [float(cl), float(ch)], "clamped_fraction": frac})
+    return rep
+
+
+def velocity_estimate_report(pack: PolicyPack, rollout):
+    """Firmware joint-velocity obs (load-free SimActuator fed with the commands) vs the env's
+    obs[14:22] (true MuJoCo joint velocity under load/contact), over a sim rollout."""
+    from . import firmware_model as fm
+
+    sim = fm.SimActuator(pack.cfg)
+    est, true = [], []
+    for t in range(len(rollout["act"]) - 1):
+        sim.step(fm.joint_targets_deg(rollout["act"][t], pack.cfg))
+        est.append(sim.vel_obs())
+        true.append(rollout["obs"][t + 1][14:22])
+    est, true = np.array(est), np.array(true)
+    rep = []
+    for i in range(est.shape[1]):
+        corr = float(np.corrcoef(est[:, i], true[:, i])[0, 1]) if true[:, i].std() > 0 else float("nan")
+        rep.append({"corr": corr, "rmse": float(np.sqrt(np.mean((est[:, i] - true[:, i]) ** 2))),
+                    "true_std": float(true[:, i].std())})
+    return rep
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--run", required=True)
+    p.add_argument("--ckpt", type=int)
+    p.add_argument("--header", default=DEFAULT_HEADER, help="compiled-in policy header to write")
+    p.add_argument("--no-header", action="store_true", help="only write <run>/export/")
+    p.add_argument("--cmd-vx-back-max", type=float, metavar="V",
+                   help="cap the firmware/pad backward top speed [m/s, > 0] below the trained range "
+                        "(POLICY_CMD_VX_BACK_MAX; the pretrained policy uses 0.10)")
+    args = p.parse_args(argv)
+
+    from . import firmware_model as fm
+
+    pack, r = build_pack(args.run, args.ckpt)
+    if args.cmd_vx_back_max is not None:
+        trained = pack.ik["cmd_vx_back_max"]
+        if not 0.03 <= args.cmd_vx_back_max <= trained + 1e-9:
+            raise SystemExit(f"--cmd-vx-back-max {args.cmd_vx_back_max}: must be within 0.03 .. trained {trained}")
+        pack.ik["cmd_vx_back_max"] = float(args.cmd_vx_back_max)
+        print(f"backward top speed capped: {args.cmd_vx_back_max:.3f} m/s (trained {trained:.3f})")
+    if pack.obs_size != FIRMWARE_OBS_SIZE:
+        raise SystemExit(f"policy obs size {pack.obs_size}: the firmware takes {FIRMWARE_OBS_SIZE}")
+    out_dir = os.path.join(args.run, "export")
+    os.makedirs(out_dir, exist_ok=True)
+
+    blob = pack_bin(pack)
+    if len(blob) > FIRMWARE_BLOB_MAX:
+        raise SystemExit(f"policy.bin is {len(blob):,} bytes; the firmware's static store holds "
+                         f"{FIRMWARE_BLOB_MAX:,} (POLICY_BLOB_MAX in bittle_rl_dev.ino)")
+    with open(os.path.join(out_dir, "policy.bin"), "wb") as f:
+        f.write(blob)
+    npz = {f"hidden_{k}_kernel": w for k, (w, _) in enumerate(pack.layers)}
+    npz.update({f"hidden_{k}_bias": b for k, (_, b) in enumerate(pack.layers)})
+    npz["_config_policy_obs_size"] = np.array([pack.obs_size])
+    npz["_config_action_size"] = np.array([pack.act_size])
+    np.savez(os.path.join(out_dir, "policy.npz"), **npz)
+    if not args.no_header:
+        write_header(pack, args.header, source=os.path.relpath(args.run, ROOT))
+
+    # Self-check: the firmware math (numpy reference) reproduces the JAX actions.
+    err = float(np.abs(fm.mlp_forward(pack.layers, r["obs"]) - r["act_raw"]).max())
+    clamps = joint_range_report(pack, r)
+    vel = velocity_estimate_report(pack, r)
+    report = {"policy_name": pack.name, "bin_bytes": len(blob), "bin_crc32": f"{zlib.crc32(blob[:-4]):08x}",
+              "mlp_max_abs_err_vs_jax": err,
+              "constants": {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in pack.cfg.items()},
+              "joint_ranges": clamps, "velocity_estimate": vel}
+    with open(os.path.join(out_dir, "export.json"), "w") as f:
+        json.dump(report, f, indent=2)
+
+    print(f"Policy {pack.name}: {pack.obs_size}->{'->'.join(str(w.shape[1]) for w, _ in pack.layers)}")
+    print(f"  policy.bin  {len(blob):,} bytes, crc {report['bin_crc32']}   -> {out_dir}/")
+    if not args.no_header:
+        print(f"  header      {args.header}")
+    print(f"  firmware-math vs JAX: max |err| = {err:.2e}")
+    print("  constants: " + ", ".join(f"{k}={v}" for k, v in report["constants"].items()
+                                      if not isinstance(v, list)))
+    print("  joint         commanded range (sim)   firmware clamp   | vel-estimate corr / rmse (obs units)")
+    for c, v in zip(clamps, vel):
+        flag = f"!! {c['clamped_fraction'] * 100:4.1f}% clamped" if c["clamped_fraction"] > 0 else "ok"
+        print(f"  {c['joint']:<12s} {c['sim_min_deg']:7.1f} .. {c['sim_max_deg']:6.1f} deg   {flag:<16s} "
+              f"| {v['corr']:5.2f} / {v['rmse']:.3f}  (true std {v['true_std']:.3f})")
+
+
+if __name__ == "__main__":
+    main()

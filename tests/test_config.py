@@ -1,0 +1,39 @@
+"""Configs: the shipped files build, typos are rejected, the pretrained run matches the defaults."""
+import glob
+import json
+import os
+
+import pytest
+
+from bittle_rl_controller import config
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+
+def test_baseline_config_equals_defaults():
+    assert config.build(os.path.join(ROOT, "configs", "bittle_walk.yaml")) == config.build()
+
+
+@pytest.mark.parametrize("path", sorted(glob.glob(os.path.join(ROOT, "configs", "**", "*.yaml"), recursive=True)))
+def test_all_configs_build_and_make_an_env(path):
+    from bittle_rl_controller.env import make_env
+    cfg = config.build(path)
+    env = make_env(cfg)
+    assert env.action_size == 13
+
+
+def test_unknown_key_rejected():
+    with pytest.raises(KeyError):
+        config.build(None, ["reward.fac_typo=1"])
+
+
+def test_overrides_parse_json():
+    cfg = config.build(None, ["command.vx_back_range=[]", "ppo.seed=3"])
+    assert cfg["command"]["vx_back_range"] == [] and cfg["ppo"]["seed"] == 3
+
+
+def test_pretrained_config_is_the_baseline():
+    cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_walk", "config.json")))
+    ref = config.build(None, ["ppo.seed=1"])
+    for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
+        assert cfg[key] == ref[key], key

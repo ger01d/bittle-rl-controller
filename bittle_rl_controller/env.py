@@ -1,0 +1,639 @@
+"""Brax / MuJoCo-MJX environment: Bittle walking with the IK gait layer, driven by a speed and
+curvature command.
+
+Control step 20 ms (50 Hz). Per step:
+    policy action (13) -> feed-forward gait for the command + correction (ik_gait_gen)
+    -> rate limits -> phase oscillator -> foot path -> 2-link IK -> 8 joint targets
+    -> dead time (act_delay_steps) -> MuJoCo position servos (measured model)
+
+Policy observation (39), the same vector the firmware builds on the robot (policy_core.h):
+    body quaternion relative to the heading reference (4) | roll/pitch rate (2)
+    commanded joint angles, normalised (8) | joint velocities, firmware actuator model (8)
+    applied gait parameters, normalised (9) | gait phase sin/cos (2) | applied phase shifts (4)
+    command [vx / obs_scale, yaw rate / yaw_obs_scale] (2)
+The critic additionally sees privileged state (82 in all): body velocity, paw contacts and
+velocities, swing timing and joint-motion statistics.
+"""
+import math
+import os
+from typing import Any, Dict
+
+import jax
+import jax.numpy as jp
+from brax.envs.base import Env, State
+from brax.io import mjcf
+from brax.mjx import pipeline
+
+from . import ik_gait_gen
+from .config import DEFAULTS
+
+MODEL_XML = os.path.join(os.path.dirname(__file__), "model", "bittle.xml")
+
+PERIOD = 0.02                 # control step [s]
+SIZE_CMD_OBS = 2
+
+# Limits
+BOUND_ANG_DEG = 110
+# Mechanical joint limits [deg] on the commanded target, env joint order. Front shoulders: swinging
+# back towards the body, the lower-leg servo hits the plastic body at ~80-85 deg; the firmware
+# clamps them at 80 deg as well.
+JOINT_MIN_DEG = [-BOUND_ANG_DEG] * 8
+JOINT_MAX_DEG = [80, BOUND_ANG_DEG, 80, BOUND_ANG_DEG, BOUND_ANG_DEG, BOUND_ANG_DEG, BOUND_ANG_DEG, BOUND_ANG_DEG]
+
+# Observation scaling
+ANG_FACTOR = 0.1              # roll/pitch rate scale
+JOINT_VEL_MAX = 10.0          # rad/s, joint-velocity normalisation
+BODY_LINVEL_MAX = 0.3         # m/s (critic)
+PAW_VEL_MAX = 0.5             # m/s (critic)
+AIR_TIME_MAX = 0.4            # s (critic)
+T_SINCE_NORM = 2.0            # s (critic)
+CRITIC_TAU_S = 2.0            # EMA time constant of the critic's swing-share / joint statistics [s]
+
+_UP_VEC = jp.array([0.0, 0.0, 1.0])
+# Paw site (= paw centre, radius 6 mm) height below which a paw counts as in contact.
+_CONTACT_HEIGHT_THRESHOLD = 0.008
+
+
+def check_pose_range(default_pose_deg, joint_range_deg):
+    """Validated (default pose, joint range) in degrees as float lists. Left and right must be
+    equal (the mirror-symmetry loss maps the action L <-> R)."""
+    pose = [float(v) for v in default_pose_deg]
+    rng = [float(v) for v in joint_range_deg]
+    for name, v in (("default_pose_deg", pose), ("joint_range_deg", rng)):
+        if len(v) != 8:
+            raise ValueError(f"{name} needs 8 values, got {len(v)}")
+        if v[0:2] != v[2:4] or v[4:6] != v[6:8]:
+            raise ValueError(f"{name} must be left/right symmetric (mirror loss): {v}")
+    if min(rng) <= 0:
+        raise ValueError(f"joint_range_deg must be > 0: {rng}")
+    if any(p > mx for p, mx in zip(pose, JOINT_MAX_DEG)):
+        raise ValueError(f"default_pose_deg beyond the mechanical limit JOINT_MAX_DEG: {pose}")
+    return pose, rng
+
+
+def model_pose_range(cfg):
+    """(default pose, joint range) [deg] of a run config."""
+    mdl = cfg["model"]
+    return check_pose_range(mdl["default_pose_deg"], mdl["joint_range_deg"])
+
+
+def paw_contact_hysteresis(paw_z, in_air_prev, down_h, lift_h):
+    """Per-foot contact with hysteresis: a foot leaves the ground only when the paw rises above
+    lift_h, and is down again below down_h. Returns (contact, in_air)."""
+    in_air = jp.where(paw_z > lift_h, 1.0, jp.where(paw_z < down_h, 0.0, in_air_prev))
+    return 1.0 - in_air, in_air
+
+
+def yaw_track_reward(yaw_ema_prev, yaw_rate, cmd_yaw, alpha, sigma, fac):
+    """Yaw-rate tracking: fac * exp(-(yaw_ema - cmd_yaw)^2 / sigma^2). yaw_ema is an EMA of the body
+    yaw rate (alpha = dt / tau), so the gait's per-step yaw wobble is not punished, only the mean
+    turning. Returns (reward, new_yaw_ema)."""
+    yaw_ema = yaw_ema_prev + alpha * (yaw_rate - yaw_ema_prev)
+    return fac * jp.exp(-jp.square(yaw_ema - cmd_yaw) / (sigma * sigma)), yaw_ema
+
+
+def slew_penalty(targets, prev_targets, dt, limit, fac):
+    """Commanded joint speed above the servo limit [rad/s], squared."""
+    rate = jp.abs(targets - prev_targets) / dt
+    return fac * jp.sum(jp.square(jp.maximum(0.0, rate - limit)))
+
+
+def heading_penalty(quat, lateral_vel, fac_heading, fac_lateral, yaw_clip=None):
+    """fac_heading * yaw^2 + fac_lateral * v_y^2 with yaw relative to the heading reference (pass
+    the reference-relative quaternion). Returns (penalty, yaw)."""
+    w, x, y, z = quat
+    yaw = jp.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    err = yaw if yaw_clip is None else jp.clip(yaw, -yaw_clip, yaw_clip)
+    return fac_heading * jp.square(err) + fac_lateral * jp.square(lateral_vel), yaw
+
+
+def vel_tracking_reward(speed, target, fac):
+    """Tent around the target speed: fac at speed == target, 0 at standing and at 2x target.
+    Width |target|, so a backward (negative) command works the same way."""
+    return fac * jp.maximum(0.0, 1.0 - jp.abs(speed - target) / jp.abs(target))
+
+
+def terminal_reward(fallen, reward_raw, dt, fall_cost):
+    """Per-step reward: reward_raw * dt, or -fall_cost (not scaled by dt) on the falling step."""
+    return jp.where(fallen, -fall_cost, reward_raw * dt)
+
+
+def yaw_quat(psi):
+    """Unit quaternion (w, x, y, z) of a rotation by psi about the vertical axis."""
+    return jp.array([jp.cos(psi / 2.0), 0.0, 0.0, jp.sin(psi / 2.0)])
+
+
+def rotate_xy(v, psi):
+    """Rotate the first two components of v by -psi about z (world -> reference frame)."""
+    c, s = jp.cos(psi), jp.sin(psi)
+    return jp.array([c * v[0] + s * v[1], -s * v[0] + c * v[1]])
+
+
+def _quat_rotate(q, v):
+    """Rotate vector v by quaternion q=(w,x,y,z)."""
+    w, x, y, z = q
+    qvec = jp.array([x, y, z])
+    t = 2.0 * jp.cross(qvec, v)
+    return v + w * t + jp.cross(qvec, t)
+
+
+def _quat_inv(q):
+    return jp.array([q[0], -q[1], -q[2], -q[3]])
+
+
+def _quat_multiply(q1, q2):
+    w1, x1, y1, z1 = q1
+    w2, x2, y2, z2 = q2
+    return jp.array([
+        w1*w2 - x1*x2 - y1*y2 - z1*z2,
+        w1*x2 + x1*w2 + y1*z2 - z1*y2,
+        w1*y2 - x1*z2 + y1*w2 + z1*x2,
+        w1*z2 + x1*y2 - y1*x2 + z1*w2,
+    ])
+
+
+class BittleEnv(Env):
+    """Asymmetric actor-critic env: policy obs 39, critic obs 82, action 13."""
+
+    def __init__(self, xml_path: str = None, cmd_vx_range=(0.03, 0.20), cmd_resample_s=(2.0, 5.0),
+                 cmd_obs_scale: float = 0.1, cmd_schedule=None, cmd_curv_max: float = 2.5,
+                 cmd_p_straight: float = 0.25, cmd_yaw_obs_scale: float = 0.25,
+                 cmd_vx_back_range=(-0.20, -0.03), cmd_p_back: float = 0.3, cmd_curv_back: bool = True,
+                 act_delay_steps: int = 2, joint_vel_obs: str = "firmware",
+                 default_pose_deg=None, joint_range_deg=None, ik_param_rate_s: float = 0.3,
+                 ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3, **reward):
+        """cmd_schedule: [(t_s, vx), ...] or [(t_s, vx, curvature), ...] piecewise-constant command
+        over episode time instead of random sampling (evaluation, video, export).
+        Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
+        with probability cmd_p_back vx ~ U(cmd_vx_back_range) (curvature kept if cmd_curv_back);
+        yaw-rate command omega = kappa * vx; the heading reference turns with omega."""
+        _cfg = {**DEFAULTS["reward"], **reward}
+        self._cmd_vx_range = tuple(float(v) for v in cmd_vx_range)
+        self._cmd_resample_s = tuple(float(v) for v in cmd_resample_s)
+        self._cmd_obs_scale = float(cmd_obs_scale)
+        self._curv_max = float(cmd_curv_max)
+        self._p_straight = float(cmd_p_straight)
+        self._yaw_obs_scale = float(cmd_yaw_obs_scale)
+        self._vx_back = tuple(float(v) for v in cmd_vx_back_range) if cmd_vx_back_range else None
+        self._p_back = float(cmd_p_back)
+        self._curv_back = bool(cmd_curv_back)
+        if cmd_schedule is not None:
+            sched = sorted((float(e[0]), float(e[1]), float(e[2]) if len(e) > 2 else 0.0) for e in cmd_schedule)
+            if sched[0][0] > 0.0:
+                raise ValueError("cmd_schedule must start at t = 0")
+            self._sched_t = jp.array([t for t, _, _ in sched])
+            self._sched_v = jp.array([v for _, v, _ in sched])
+            self._sched_k = jp.array([k for _, _, k in sched])
+            if any(k != 0.0 for _, _, k in sched):
+                self._curv_max = max(self._curv_max, max(abs(k) for _, _, k in sched))
+        else:
+            self._sched_t = None
+        self._curv_on = self._curv_max > 0.0
+        if xml_path is None:
+            xml_path = MODEL_XML
+        self.sys = mjcf.load(xml_path)
+        self._bound_ang = jp.deg2rad(BOUND_ANG_DEG)
+        pose_deg, range_deg = check_pose_range(default_pose_deg or DEFAULTS["model"]["default_pose_deg"],
+                                               joint_range_deg or DEFAULTS["model"]["joint_range_deg"])
+        self._joint_range = jp.deg2rad(jp.array(range_deg))
+        self._joint_min = jp.deg2rad(jp.array(JOINT_MIN_DEG, dtype=jp.float32))
+        self._joint_max = jp.deg2rad(jp.array(JOINT_MAX_DEG, dtype=jp.float32))
+
+        self._fac_vel_tracking = _cfg["fac_vel_tracking"]
+        self._fac_yaw_track = _cfg["fac_yaw_track"]
+        self._yaw_track_sigma = _cfg["yaw_track_sigma"]
+        self._yaw_track_alpha = PERIOD / _cfg["yaw_track_tau_s"]
+        self._fac_heading = _cfg["fac_heading"]
+        self._fac_lateral = _cfg["fac_lateral"]
+        self._fac_orient_roll = _cfg["fac_orient_roll"]
+        self._fac_slew = _cfg["fac_slew"]
+        self._slew_limit = jp.deg2rad(_cfg["slew_limit_deg_s"])
+        self._fac_ik_smooth = _cfg["fac_ik_smooth"]
+        self._fallen_up_threshold = _cfg["fallen_up_threshold"]
+        self._fall_cost = _cfg["fall_cost"]
+        self._lift_height = max(_cfg["lift_height"], _CONTACT_HEIGHT_THRESHOLD)
+        self._critic_alpha = PERIOD / CRITIC_TAU_S
+
+        # Default stance (action centre and reset pose)
+        self._joint_angs_init = jp.deg2rad(jp.array(pose_deg)) / self._bound_ang
+        self._hold_steps = max(1, int(round(PERIOD / float(self.sys.opt.timestep))))
+        self._act_delay = int(act_delay_steps)
+        if joint_vel_obs not in ("sim", "firmware"):
+            raise ValueError(f"joint_vel_obs must be 'sim' or 'firmware', not {joint_vel_obs!r}")
+        self._fw_vel_obs = joint_vel_obs == "firmware"
+        if self._fw_vel_obs:
+            from .export import firmware_constants
+            fc = firmware_constants(xml_path, pose_deg, range_deg)
+            self._fw_kp, self._fw_force = fc["sim_kp"], fc["sim_forcerange"]
+            self._fw_damping, self._fw_fric = fc["sim_damping"], fc["sim_frictionloss"]
+            self._fw_dt, self._fw_nframes = fc["sim_dt"], fc["sim_nframes"]
+            self._fw_inertia = jp.array(fc["sim_inertia"], dtype=jp.float32)
+        self._ik_rate_s = float(ik_param_rate_s)
+        self._ik_dphi = float(ik_phase_shift)
+        self._ik_dphi_rate_s = float(ik_phase_shift_rate_s)
+        if self._ik_dphi <= 0:
+            raise ValueError("ik_phase_shift must be > 0 (obs / firmware layout)")
+        cx, ch = ik_gait_gen.stance_centres(pose_deg)
+        self._ik_cx, self._ik_ch = jp.asarray(cx), jp.asarray(ch)
+        self._n_joints = 8
+        self._body_id = _find_body_id(self.sys, "body")
+        self._joint_qpos_start = 7
+        self._actuator_from_joint = jp.array([0, 2, 6, 4, 1, 3, 7, 5])
+        self._paw_site_ids = jp.array([0, 1, 2, 3])
+        self._default_angles = self._joint_angs_init * self._bound_ang
+
+    # ------------------------------------------------------------------ sizes
+    @property
+    def observation_size(self) -> Dict[str, int]:
+        n_pol = 22 + ik_gait_gen.N_PARAMS + 2 + 4 + SIZE_CMD_OBS            # 39
+        return {"state": n_pol, "privileged_state": n_pol + 43}            # 82
+
+    @property
+    def action_size(self) -> int:
+        return ik_gait_gen.N_PARAMS + 4                                    # 13
+
+    @property
+    def backend(self) -> str:
+        return "mjx"
+
+    @property
+    def dt(self) -> float:
+        return PERIOD
+
+    # ------------------------------------------------------------------ command
+    def _schedule_cmd(self, t):
+        """[vx, omega = kappa * vx] of the schedule at episode time t."""
+        idx = jp.clip(jp.searchsorted(self._sched_t, t, side="right") - 1, 0, self._sched_t.shape[0] - 1)
+        vx = self._sched_v[idx]
+        return jp.array([vx, self._sched_k[idx] * vx])
+
+    def _sample_cmd(self, key):
+        lo, hi = self._cmd_vx_range
+        if not self._curv_on and self._vx_back is None:
+            return jp.array([jax.random.uniform(key, (), minval=lo, maxval=hi), 0.0])
+        k_v, k_s, k_k = jax.random.split(key, 3)
+        vx = jax.random.uniform(k_v, (), minval=lo, maxval=hi)
+        if self._curv_on:
+            kappa = jax.random.uniform(k_k, (), minval=-self._curv_max, maxval=self._curv_max)
+            kappa = jp.where(jax.random.uniform(k_s, ()) < self._p_straight, 0.0, kappa)
+        else:
+            kappa = jp.array(0.0)
+        if self._vx_back is not None:
+            k_b, k_bv = jax.random.split(jax.random.fold_in(key, 7))
+            back = jax.random.uniform(k_b, ()) < self._p_back
+            vx_b = jax.random.uniform(k_bv, (), minval=min(self._vx_back), maxval=max(self._vx_back))
+            vx = jp.where(back, vx_b, vx)
+            if not self._curv_back:
+                kappa = jp.where(back, 0.0, kappa)
+        return jp.array([vx, kappa * vx])
+
+    def _sample_timer(self, key):
+        lo, hi = self._cmd_resample_s
+        return jax.random.uniform(key, (), minval=lo, maxval=hi)
+
+    def _command_step(self, info, first, step_counter):
+        """Returns (cmd the policy acted on this step, cmd for the next obs, info updates).
+        Each env has its own command timer; when it runs out a new command is drawn (also
+        mid-episode). brax's AutoResetWrapper restores the env's very first obs after a reset,
+        so every episode starts with that obs's command `cmd_first`."""
+        if self._sched_t is not None:
+            cmd_cur = jp.where(first, self._schedule_cmd(0.0), info["cmd"])
+            cmd_next = self._schedule_cmd(step_counter * self.dt)
+            return cmd_cur, cmd_next, {"cmd": cmd_next}
+        rng, k_t0, k_t1, k_v = jax.random.split(info["cmd_rng"], 4)
+        cmd_cur = jp.where(first, info["cmd_first"], info["cmd"])
+        timer = jp.where(first, self._sample_timer(k_t0), info["cmd_timer"]) - self.dt
+        expired = timer <= 0.0
+        cmd_next = jp.where(expired, self._sample_cmd(k_v), cmd_cur)
+        timer = jp.where(expired, self._sample_timer(k_t1), timer)
+        return cmd_cur, cmd_next, {"cmd": cmd_next, "cmd_timer": timer, "cmd_rng": rng}
+
+    # ------------------------------------------------------------------ reset / step
+    def reset(self, rng: jp.ndarray) -> State:
+        rng, rng1, rng2, rng3 = jax.random.split(rng, 4)
+        q = jp.array(self.sys.qpos0)
+        qd = jp.zeros(self.sys.qd_size())
+        # default pose + uniform noise +-0.05 rad, base velocity and roll/pitch noise
+        init_joint_angles = self._joint_angs_init * self._bound_ang
+        init_joint_angles = init_joint_angles + jax.random.uniform(rng1, (self._n_joints,), minval=-0.05, maxval=0.05)
+        q = q.at[self._joint_qpos_start:self._joint_qpos_start + self._n_joints].set(init_joint_angles)
+        base_vel_noise = jax.random.uniform(rng2, (6,), minval=jp.array([-0.1, -0.1, -0.05, -0.2, -0.2, -0.2]),
+                                            maxval=jp.array([0.1, 0.1, 0.05, 0.2, 0.2, 0.2]))
+        qd = qd.at[:6].set(base_vel_noise)
+        roll_pitch_noise = jax.random.uniform(rng3, (2,), minval=-0.05, maxval=0.05)
+        dq = jp.array([1.0, roll_pitch_noise[0] / 2.0, roll_pitch_noise[1] / 2.0, 0.0])
+        dq = dq / jp.linalg.norm(dq)
+        q = q.at[3:7].set(_quat_multiply(q[3:7], dq))
+        sim_state = pipeline.init(self.sys, q, qd)
+
+        init_joint_angs_norm = (init_joint_angles - self._default_angles) / self._joint_range
+        ik_info = {"ik_params": ik_gait_gen.initial_params(), "ik_phase": jp.array(0.0),
+                   "ik_dphi": jp.zeros(4), "ik_dir": jp.array(1.0)}
+        cmd_rng, k_v, k_t = jax.random.split(rng, 3)
+        cmd = self._schedule_cmd(0.0) if self._sched_t is not None else self._sample_cmd(k_v)
+        obs = self._get_obs(sim_state, init_joint_angs_norm, self._ik_last(ik_info),
+                            swing_ema=jp.full(4, 0.25), t_since=jp.zeros(4), joint_amp=jp.zeros(8),
+                            joint_mean=jp.zeros(8), cmd=cmd,
+                            joint_vel=jp.zeros(8) if self._fw_vel_obs else None)
+        info = {
+            "step_counter": jp.array(0, dtype=jp.int32),
+            # read by brax PPO (bootstrap_on_timeout); kept 0 as in the baseline training, so
+            # episode ends by the time limit are not bootstrapped
+            "time_out": jp.array(0.0, dtype=jp.float32),
+            "joint_norm": init_joint_angs_norm,     # commanded joint targets, (deg - default) / range
+            "air_time": jp.zeros(4),
+            "prev_paw_pos": sim_state.site_xpos[self._paw_site_ids],
+            "prev_targets": init_joint_angles,      # commanded joint targets of the last step [rad]
+            "swing_ema": jp.full(4, 0.25),          # per-foot EMA of 'in the air' (critic)
+            "t_since": jp.zeros(4),                 # time since each foot's last landing [s] (critic)
+            "joint_mean_ema": jp.zeros(8),          # sliding mean / variance of the joint targets (critic)
+            "joint_var_ema": jp.zeros(8),
+            "in_air": jp.zeros(4),                  # hysteresis foot state
+            "yaw_ema": jp.array(0.0),               # EMA of the body yaw rate [rad/s]
+            "cmd": cmd,                             # command in the current obs [vx m/s, yaw rate rad/s]
+            "cmd_first": cmd,                       # command in the reset obs (see _command_step)
+            "psi_ref": jp.array(0.0),               # heading reference [rad]
+            "cmd_timer": self._sample_timer(k_t),
+            "cmd_rng": cmd_rng,
+        }
+        info.update(self._model_info_reset())
+        info.update(ik_info)
+        zero = jp.array(0.0)
+        metrics = {k: zero for k in ("vel_tracking", "yaw_track", "heading", "orientation", "slew", "ik_smooth",
+                                     "forward_vel", "fallen", "cmd_vx", "vel_err", "yaw_rate_cmd", "yaw_err")}
+        metrics["reward"] = zero
+        metrics["up_z"] = jp.array(1.0)
+        return State(sim_state, obs, jp.array(0.0), jp.array(0.0), metrics, info)
+
+    def _model_info_reset(self):
+        """Episode-start state of the dead-time buffer / firmware actuator model."""
+        out = {}
+        if self._act_delay > 0:
+            out["act_buf"] = jp.tile(self._default_angles, (self._act_delay, 1))
+        if self._fw_vel_obs:
+            out["fw_pos"] = self._default_angles
+            out["fw_vel"] = jp.zeros(self._n_joints)
+        return out
+
+    def _episode_info(self, state: State) -> Dict[str, Any]:
+        """Per-episode info, cleared at the first step of every episode. brax's AutoResetWrapper
+        restores only pipeline_state and obs after `done`, never the env's own info; its
+        EpisodeWrapper keeps info['steps'], which is 0 at the first step of an episode."""
+        first = state.info.get("steps", jp.array(-1.0)) == 0
+        fresh_paw_pos = state.pipeline_state.site_xpos[self._paw_site_ids]
+        return {
+            "air_time": jp.where(first, jp.zeros(4), state.info["air_time"]),
+            "prev_paw_pos": jp.where(first, fresh_paw_pos, state.info["prev_paw_pos"]),
+            "swing_ema": jp.where(first, jp.full(4, 0.25), state.info["swing_ema"]),
+            "t_since": jp.where(first, jp.zeros(4), state.info["t_since"]),
+            "joint_mean_ema": jp.where(first, jp.zeros(8), state.info["joint_mean_ema"]),
+            "joint_var_ema": jp.where(first, jp.zeros(8), state.info["joint_var_ema"]),
+            "in_air": jp.where(first, jp.zeros(4), state.info["in_air"]),
+            "yaw_ema": jp.where(first, 0.0, state.info["yaw_ema"]),
+            **{k: jp.where(first, v, state.info[k]) for k, v in self._model_info_reset().items()},
+        }
+
+    def step(self, state: State, action: jp.ndarray) -> State:
+        sim_state = state.pipeline_state
+        ep = self._episode_info(state)
+        first_step = state.info.get("steps", jp.array(-1.0)) == 0
+        step_counter = jp.where(first_step, 0, state.info["step_counter"]) + 1
+        cmd_cur, cmd_next, cmd_info = self._command_step(state.info, first_step, step_counter)
+        target_vx = cmd_cur[0]
+
+        # IK gait: action -> gait parameters (rate-limited) -> phase -> foot path -> 2-link IK
+        npar = ik_gait_gen.N_PARAMS
+        params_prev = jp.where(first_step, ik_gait_gen.initial_params(), state.info["ik_params"])
+        phase_prev = jp.where(first_step, 0.0, state.info["ik_phase"])
+        dir_prev = jp.where(first_step, 1.0, state.info["ik_dir"])
+        target = ik_gait_gen.params_ff_residual(target_vx, cmd_cur[1], action[:npar])
+        params = ik_gait_gen.rate_limit(params_prev, target, self.dt, self._ik_rate_s)
+        phase = jp.mod(phase_prev + self.dt / params[6], 1.0)
+        direction = ik_gait_gen.direction_step(dir_prev, params, self.dt)   # footfall order
+        dphi_prev = jp.where(first_step, jp.zeros(4), state.info["ik_dphi"])
+        dphi = ik_gait_gen.phase_shift_step(dphi_prev, action[npar:], self._ik_dphi, self.dt, self._ik_dphi_rate_s)
+        offsets = ik_gait_gen.gait_offsets(direction, params[8]) + dphi
+        joint_angs = jp.deg2rad(ik_gait_gen.joint_deg(phase, params, self._ik_cx, self._ik_ch, offsets))
+        ik_info = {"ik_params": params, "ik_phase": phase, "ik_dir": direction, "ik_dphi": dphi}
+        # smoothness of the applied parameters and shifts (normalised to their ranges)
+        penalty_ik_smooth = self._fac_ik_smooth * jp.sum(jp.square(
+            ik_gait_gen.params_to_norm(params) - ik_gait_gen.params_to_norm(params_prev)))
+        penalty_ik_smooth += self._fac_ik_smooth * jp.sum(jp.square((dphi - dphi_prev) / self._ik_dphi))
+
+        joint_angs = jp.clip(joint_angs, -self._bound_ang, self._bound_ang)
+        joint_angs = jp.clip(joint_angs, self._joint_min, self._joint_max)   # mechanical limits
+        model_info = {}
+        if self._act_delay > 0:            # dead time: the physics gets the target of D steps ago
+            buf = ep["act_buf"]
+            phys_angs = buf[0]
+            model_info["act_buf"] = jp.concatenate([buf[1:], joint_angs[None]], axis=0)
+        else:
+            phys_angs = joint_angs
+        fw_vel = None
+        if self._fw_vel_obs:               # firmware actuator model, fed with the current command
+            fw_pos, fw_vel = self._fw_actuator_step(ep["fw_pos"], ep["fw_vel"], joint_angs)
+            model_info["fw_pos"], model_info["fw_vel"] = fw_pos, fw_vel
+        actuator_targets = phys_angs[self._actuator_from_joint]
+
+        def body(s, _):
+            return pipeline.step(self.sys, s, actuator_targets), None
+        sim_state, _ = jax.lax.scan(body, sim_state, None, length=self._hold_steps)
+
+        joint_angs_norm = (joint_angs - self._default_angles) / self._joint_range
+
+        # ---------------------------------------------------------------- reward
+        body_quat = sim_state.xquat[self._body_id]
+        up_vec = _quat_rotate(body_quat, _UP_VEC)
+
+        # Speed along the heading reference, which turns with the commanded yaw rate
+        forward_displacement = sim_state.xpos[self._body_id, 0] - state.pipeline_state.xpos[self._body_id, 0]
+        speed_x = forward_displacement / self.dt
+        psi_cur = jp.where(first_step, 0.0, state.info["psi_ref"])
+        psi_next = psi_cur + cmd_cur[1] * self.dt
+        if self._curv_on:
+            dy = sim_state.xpos[self._body_id, 1] - state.pipeline_state.xpos[self._body_id, 1]
+            speed_x = (forward_displacement * jp.cos(psi_cur) + dy * jp.sin(psi_cur)) / self.dt
+        reward_vel = vel_tracking_reward(speed_x, target_vx, self._fac_vel_tracking)
+
+        global_linvel = sim_state.qd[:3]
+        local_linvel = _quat_rotate(_quat_inv(body_quat), global_linvel)
+
+        body_angvel = sim_state.cvel[self._body_id, :3]
+        reward_yaw_track, yaw_ema = yaw_track_reward(ep["yaw_ema"], body_angvel[2], cmd_cur[1],
+                                                     self._yaw_track_alpha, self._yaw_track_sigma,
+                                                     self._fac_yaw_track)
+        penalty_orientation = self._fac_orient_roll * up_vec[1]**2
+
+        prev_targets = jp.where(first_step, joint_angs, state.info["prev_targets"])
+        penalty_slew = slew_penalty(joint_angs, prev_targets, self.dt, self._slew_limit, self._fac_slew)
+
+        if self._curv_on:
+            quat_rel = _quat_multiply(yaw_quat(-psi_next), body_quat)
+            penalty_heading, yaw_err = heading_penalty(quat_rel, local_linvel[1], self._fac_heading,
+                                                       self._fac_lateral, yaw_clip=0.5)
+        else:
+            penalty_heading, yaw_err = heading_penalty(body_quat, local_linvel[1], self._fac_heading,
+                                                       self._fac_lateral)
+
+        reward_raw = (reward_vel
+                      + reward_yaw_track
+                      - penalty_ik_smooth
+                      - penalty_slew
+                      - penalty_heading
+                      - penalty_orientation)
+        fallen = up_vec[2] < self._fallen_up_threshold
+        done = fallen.astype(jp.float32)    # episode length: brax's EpisodeWrapper (ppo.episode_length)
+        reward = terminal_reward(fallen, reward_raw, self.dt, self._fall_cost)
+
+        # ---------------------------------------------------------------- critic features
+        paw_z = sim_state.site_xpos[self._paw_site_ids, 2]
+        contact, in_air = paw_contact_hysteresis(paw_z, ep["in_air"], _CONTACT_HEIGHT_THRESHOLD, self._lift_height)
+        landing = contact * (ep["air_time"] > 0)
+        air_time = (ep["air_time"] + self.dt) * (1.0 - contact)
+        t_since = (ep["t_since"] + self.dt) * (1.0 - landing)
+        alpha = self._critic_alpha
+        swing_ema = ep["swing_ema"] + alpha * ((1.0 - contact) - ep["swing_ema"])
+        joint_mean_ema = ep["joint_mean_ema"] + alpha * (joint_angs_norm - ep["joint_mean_ema"])
+        joint_var_ema = ep["joint_var_ema"] + alpha * (jp.square(joint_angs_norm - joint_mean_ema) - ep["joint_var_ema"])
+        curr_paw_pos = sim_state.site_xpos[self._paw_site_ids]
+
+        obs = self._get_obs(sim_state, joint_angs_norm, self._ik_last(ik_info), air_time=air_time,
+                            prev_paw_pos=ep["prev_paw_pos"], swing_ema=swing_ema, t_since=t_since,
+                            joint_amp=jp.sqrt(joint_var_ema + 1e-8), contact=contact,
+                            joint_mean=joint_mean_ema, cmd=cmd_next, psi_ref=psi_next, joint_vel=fw_vel)
+
+        new_info = dict(state.info)
+        new_info.update({
+            "step_counter": step_counter,
+            "time_out": jp.array(0.0, dtype=jp.float32),
+            "joint_norm": joint_angs_norm,
+            "air_time": air_time,
+            "prev_paw_pos": curr_paw_pos,
+            "prev_targets": joint_angs,
+            "swing_ema": swing_ema,
+            "t_since": t_since,
+            "in_air": in_air,
+            "yaw_ema": yaw_ema,
+            "joint_mean_ema": joint_mean_ema,
+            "joint_var_ema": joint_var_ema,
+            **model_info,
+            **ik_info,
+        })
+        new_info.update(cmd_info)
+        new_info["psi_ref"] = psi_next
+
+        new_metrics = dict(state.metrics)
+        new_metrics.update({
+            "reward": reward,
+            "vel_tracking": reward_vel * self.dt,
+            "yaw_track": reward_yaw_track * self.dt,
+            "heading": -penalty_heading * self.dt,
+            "orientation": -penalty_orientation * self.dt,
+            "slew": -penalty_slew * self.dt,
+            "ik_smooth": -penalty_ik_smooth * self.dt,
+            "forward_vel": local_linvel[0],
+            "up_z": up_vec[2],
+            "fallen": fallen.astype(jp.float32),
+            "cmd_vx": target_vx * self.dt,               # episode sum / duration = mean command
+            "vel_err": jp.abs(speed_x - target_vx) * self.dt,
+            "yaw_rate_cmd": jp.abs(cmd_cur[1]) * self.dt,
+            "yaw_err": jp.abs(yaw_err) * self.dt,
+        })
+        return state.replace(pipeline_state=sim_state, obs=obs, reward=reward, done=done,
+                             info=new_info, metrics=new_metrics)
+
+    def _fw_actuator_step(self, pos, vel, target):
+        """One control step of the firmware's load-free actuator model (policy_core.h SimActuator,
+        firmware_model.SimActuator): Euler, damping implicit, friction cannot reverse motion."""
+        inertia = self._fw_inertia
+
+        def frame(carry, _):
+            q, v = carry
+            force = jp.clip(self._fw_kp * (target - q), -self._fw_force, self._fw_force)
+            v = v + self._fw_dt * force / inertia
+            dv_fric = self._fw_dt * self._fw_fric / inertia
+            v = jp.where(v > dv_fric, v - dv_fric, jp.where(v < -dv_fric, v + dv_fric, 0.0))
+            v = v / (1.0 + self._fw_dt * self._fw_damping / inertia)
+            return (q + self._fw_dt * v, v), None
+        (pos, vel), _ = jax.lax.scan(frame, (pos, vel), None, length=self._fw_nframes)
+        return pos, vel
+
+    def _ik_last(self, ik_info):
+        """Obs slot after the joint velocities: applied gait parameters (normalised, 9), gait
+        phase (sin, cos), applied phase shifts / ik_phase_shift (4)."""
+        ph = 2.0 * jp.pi * ik_info["ik_phase"]
+        return jp.concatenate([ik_gait_gen.params_to_norm(ik_info["ik_params"]), jp.array([jp.sin(ph), jp.cos(ph)]),
+                               ik_info["ik_dphi"] / self._ik_dphi])
+
+    def _get_obs(self, sim_state, joint_angs_norm, last_action, air_time=None, prev_paw_pos=None,
+                 swing_ema=None, t_since=None, joint_amp=None, contact=None, joint_mean=None, cmd=None,
+                 psi_ref=None, joint_vel=None) -> Dict[str, jp.ndarray]:
+        """Policy observation (39) and privileged critic observation (82)."""
+        if air_time is None:
+            air_time = jp.zeros(4)
+        if prev_paw_pos is None:
+            prev_paw_pos = sim_state.site_xpos[self._paw_site_ids]
+
+        body_quat = sim_state.xquat[self._body_id]
+        body_angvel = sim_state.cvel[self._body_id, :3]
+        body_angvel_scaled = jp.clip(body_angvel[:2] * ANG_FACTOR, -1.0, 1.0)
+        if self._curv_on:
+            # orientation and roll/pitch rates relative to the heading reference (firmware: yawRef
+            # advanced by omega * dt every control step)
+            psi = jp.array(0.0) if psi_ref is None else psi_ref
+            body_quat = _quat_multiply(yaw_quat(-psi), body_quat)
+            body_angvel_scaled = jp.clip(rotate_xy(body_angvel, psi) * ANG_FACTOR, -1.0, 1.0)
+        if joint_vel is None:
+            joint_vel = sim_state.qd[6:6 + self._n_joints]
+        joint_vel_norm = jp.clip(joint_vel / JOINT_VEL_MAX, -1.0, 1.0)
+
+        yaw_obs = cmd[1] / self._yaw_obs_scale if self._curv_on else cmd[1]
+        policy_obs = jp.concatenate([body_quat, body_angvel_scaled, joint_angs_norm, joint_vel_norm, last_action,
+                                     jp.array([cmd[0] / self._cmd_obs_scale, yaw_obs])])
+
+        body_linvel = sim_state.cvel[self._body_id, 3:6]
+        paw_contacts = self._get_paw_contacts(sim_state) if contact is None else contact
+        curr_paw_pos = sim_state.site_xpos[self._paw_site_ids]
+        paw_vel = (curr_paw_pos - prev_paw_pos) / PERIOD
+        paw_vel_xz = jp.concatenate([paw_vel[:, 0:1], paw_vel[:, 2:3]], axis=-1).flatten()
+        privileged_obs = jp.concatenate([
+            policy_obs,
+            jp.clip(body_linvel / BODY_LINVEL_MAX, -1.0, 1.0),       # 3
+            paw_contacts,                                             # 4
+            jp.clip(paw_vel_xz / PAW_VEL_MAX, -1.0, 1.0),             # 8
+            jp.clip(air_time / AIR_TIME_MAX, -1.0, 1.0),              # 4
+            swing_ema,                                                # 4
+            jp.clip(t_since / T_SINCE_NORM, 0.0, 1.0),                # 4
+            jp.clip(joint_amp, 0.0, 1.0),                             # 8
+            jp.clip(joint_mean, -1.0, 1.0),                           # 8
+        ])
+        return {"state": policy_obs, "privileged_state": privileged_obs}
+
+    def _get_paw_contacts(self, sim_state) -> jp.ndarray:
+        paw_z = sim_state.site_xpos[self._paw_site_ids, 2]
+        return (paw_z < _CONTACT_HEIGHT_THRESHOLD).astype(jp.float32)
+
+
+def _find_body_id(sys, name: str) -> int:
+    if hasattr(sys, "link_names"):
+        return list(sys.link_names).index(name) + 1
+    if hasattr(sys, "body_names"):
+        return list(sys.body_names).index(name) + 1
+    if hasattr(sys, "body"):
+        return [b.name for b in sys.body].index(name) + 1
+    raise ValueError(f"Unable to find body '{name}' in system")
+
+
+def make_env(cfg, xml_path=None, **overrides):
+    """The env of a run config (reward, command and model sections). overrides: env kwargs,
+    e.g. cmd_schedule=[(0, 0.10, 0.0)] for a fixed command."""
+    c, mdl = cfg["command"], cfg["model"]
+    pose, rng = model_pose_range(cfg)
+    kw = dict(cmd_vx_range=c["vx_range"], cmd_resample_s=c["resample_s"], cmd_obs_scale=c["obs_scale"],
+              cmd_curv_max=c["curv_max"], cmd_p_straight=c["p_straight"], cmd_yaw_obs_scale=c["yaw_obs_scale"],
+              cmd_vx_back_range=tuple(c["vx_back_range"] or ()), cmd_p_back=c["p_back"], cmd_curv_back=c["curv_back"],
+              act_delay_steps=int(mdl["act_delay_steps"]), joint_vel_obs=mdl["joint_vel_obs"],
+              default_pose_deg=pose, joint_range_deg=rng, ik_param_rate_s=mdl["ik_param_rate_s"],
+              ik_phase_shift=float(mdl["ik_phase_shift"]), ik_phase_shift_rate_s=float(mdl["ik_phase_shift_rate_s"]))
+    kw.update(overrides)
+    return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])

@@ -1,0 +1,203 @@
+"""IK gait generator: a buildGait-style foot path + analytic 2-link IK, as JAX functions.
+
+The kinematic model and the original gait come from github.com/ger01d/kinematic-model-opencat
+(kinematics_bittle.py: link lengths, angle conventions, foot path). The policy does not command
+joints: it steers this gait through 9 gait parameters plus 4 per-leg phase shifts.
+
+Per leg, with the leg phase p in [0, 1) and the swing fraction s:
+  swing  p <= s:  lon = -cos(pi p / s),              ver = sin(pi p / s)   (-1 -> +1, lifted)
+  sweep  p >  s:  lon =  cos(pi (p - s) / (1 - s)),  ver = 0               (+1 -> -1, planted)
+Paw target relative to the shoulder/hip joint [cm]:  x = centre_x + L * lon,  height = centre_h - H * ver.
+L < 0 walks backward (the swing carries the paw back, the sweep pushes forward).
+
+Gait parameters (order of the policy's first 9 outputs):
+  L_LF, L_RF, L_LB, L_RB   step length per leg [cm]       -4 .. 4
+  H_front, H_rear          swing height [cm]               0 .. 1.5, 0 .. 2.5
+  T                        cycle time [s]                  0.4 .. 2.5
+  s                        swing fraction                  0.2 .. 0.5
+  lam                      rear lag: 0.25 = lateral-sequence walk .. 0.5 = trot (no pace: an
+                           8-DOF Bittle cannot balance on the two legs of one side)
+The policy output is a correction around a feed-forward gait for the command
+(params_ff_residual); all parameters are rate-limited.
+
+Joint angles (OpenCat degrees, env order [LFs, LFe, RFs, RFe, LBh, LBk, RBh, RBk]):
+  upper = q1 - 90 deg, lower = q2 + 90 deg, (q1, q2) from ik_2link.
+"""
+import jax.numpy as jp
+import numpy as np
+
+UPPER_CM, LOWER_CM = 4.5, 5.0           # kinematics_bittle.py upperArmLength, lowerArmLength
+LEGS = ("LF", "RF", "LB", "RB")
+DIR_L0_CM = 1.0                         # |mean step length| above which the sequence is fully fwd/back
+DIR_RATE_S = 0.5                        # time for the footfall order to turn over completely [s]
+
+N_PARAMS = 9
+L_MAX = 4.0                             # [cm]
+H_MAX_FRONT, H_MAX_REAR = 1.5, 2.5      # [cm]
+T_MIN, T_MAX = 0.4, 2.5                 # [s]
+T_INIT = 1.75                           # cycle time while standing (reset)
+S_MIN, S_MAX, S_FF = 0.2, 0.5, 0.25
+LAM_MIN, LAM_MAX, LAM_FF = 0.25, 0.5, 0.25
+PARAM_LO = np.array([-L_MAX] * 4 + [0.0, 0.0, T_MIN, S_MIN, LAM_MIN], np.float32)
+PARAM_HI = np.array([L_MAX] * 4 + [H_MAX_FRONT, H_MAX_REAR, T_MAX, S_MAX, LAM_MAX], np.float32)
+# policy corrections (action +-1) around the feed-forward: L, H, s, lam additive; T relative (+-30 %)
+RESIDUAL = np.array([2.0, 2.0, 2.0, 2.0, 0.75, 1.25, 0.3, 0.25, 0.25], np.float32)
+PATTERN_RATE_S = 1.0                    # rate limit of s and lam (full range in 1 s)
+
+# Feed-forward (the original gait scaled to the command). Fitted in the sim:
+#   speed      v ~= K_SPEED * L / T at s = 0.25 (L cm, T s)
+#   curvature  kappa ~= KAPPA_PIVOT * (1 - r), r = inner / outer step length
+K_SPEED = 0.0265            # [m/s per cm/s]
+KAPPA_PIVOT = 4.5           # [1/m] curvature with the inner legs standing (r = 0)
+FF_T = 1.5                  # the original cycle [s]; shorter only when the outer step would exceed FF_L_OUT_MAX
+FF_L_OUT_MAX = 3.5          # the original step length [cm]
+FF_H = (0.5, 2.0)           # the original swing heights front / rear [cm]
+
+
+def direction_target(params):
+    """Walking direction from the mean step length: clip(mean L / DIR_L0_CM, -1, 1)."""
+    return jp.clip(jp.mean(params[0:4]) / DIR_L0_CM, -1.0, 1.0)
+
+
+def direction_step(d_prev, params, dt):
+    """Rate-limited walking direction (full turn-over -1 -> +1 in DIR_RATE_S)."""
+    step = 2.0 * dt / DIR_RATE_S
+    return d_prev + jp.clip(direction_target(params) - d_prev, -step, step)
+
+
+def gait_path(p, s):
+    """Leg phase p (cycles) and swing fraction s -> (lon, ver) of the foot path."""
+    p = jp.mod(p, 1.0)
+    swing = p <= s
+    a_sw = jp.pi * p / s
+    lon = jp.where(swing, -jp.cos(a_sw), jp.cos(jp.pi * (p - s) / (1.0 - s)))
+    ver = jp.where(swing, jp.sin(a_sw), 0.0)
+    return lon, ver
+
+
+def rear_lag(direction, lam):
+    """Hind leg behind the front leg of its side [cycles]: lam forward, 1 - lam backward (reversed
+    footfall order). In between it passes the trot (0.5), never the pace."""
+    d = jp.clip(direction, -1.0, 1.0)
+    return lam + 0.5 * (1.0 - d) * (1.0 - 2.0 * lam)
+
+
+def gait_offsets(direction, lam):
+    """Leg phase offsets (LF RF LB RB) [cycles]: left/right half a cycle apart, hind legs lag the
+    front leg of their side by rear_lag. d = +1, lam = 0.25: (0.5, 0, 0.75, 0.25) = the 4-beat walk."""
+    lag = rear_lag(direction, lam)
+    return jp.stack([jp.asarray(0.5), jp.asarray(0.0), 0.5 + lag, lag])
+
+
+def ik_2link(dx, dz):
+    """Paw target relative to the joint (cm, z up) -> (q1, q2) rad. Out-of-reach targets are
+    clamped by the arccos clips (the leg stretches toward the target)."""
+    d = jp.maximum(jp.hypot(dx, dz), 1e-6)
+    theta = jp.arctan2(-dz, dx)
+    alpha = jp.arccos(jp.clip((UPPER_CM**2 + d**2 - LOWER_CM**2) / (2 * UPPER_CM * d), -1.0, 1.0))
+    beta = jp.arccos(jp.clip((UPPER_CM**2 + LOWER_CM**2 - d**2) / (2 * UPPER_CM * LOWER_CM), -1.0, 1.0))
+    return theta + alpha, -(jp.pi - beta)
+
+
+def fk_2link(q1, q2):
+    x = UPPER_CM * jp.cos(q1) + LOWER_CM * jp.cos(q1 + q2)
+    z = -(UPPER_CM * jp.sin(q1) + LOWER_CM * jp.sin(q1 + q2))
+    return x, z
+
+
+def leg_xh(upper_deg, lower_deg):
+    """OpenCat (upper, lower) degrees -> paw (x, height) cm relative to the joint (numpy)."""
+    q1, q2 = np.radians(upper_deg + 90.0), np.radians(lower_deg - 90.0)
+    x = UPPER_CM * np.cos(q1) + LOWER_CM * np.cos(q1 + q2)
+    z = -(UPPER_CM * np.sin(q1) + LOWER_CM * np.sin(q1 + q2))
+    return float(x), float(-z)
+
+
+def stance_centres(pose_deg):
+    """Default pose (8 deg, env order) -> per-leg (centre_x, centre_h) [cm], arrays of 4 (numpy)."""
+    xs, hs = [], []
+    for k in range(4):
+        x, h = leg_xh(pose_deg[2 * k], pose_deg[2 * k + 1])
+        xs.append(x)
+        hs.append(h)
+    return np.array(xs, np.float32), np.array(hs, np.float32)
+
+
+def joint_deg(phase, params, centre_x, centre_h, offsets):
+    """Global phase (cycles), the 9 gait parameters, leg offsets -> 8 joint angles [deg], env order."""
+    p = phase + jp.asarray(offsets)
+    lon, ver = gait_path(p, params[7])
+    L = params[0:4]
+    H = jp.stack([params[4], params[4], params[5], params[5]])
+    x = centre_x + L * lon
+    h = centre_h - H * ver
+    q1, q2 = ik_2link(x, -h)
+    deg = jp.stack([jp.degrees(q1) - 90.0, jp.degrees(q2) + 90.0], axis=-1)   # (4, 2)
+    return deg.reshape(8)
+
+
+def k_speed(s):
+    """Speed model v ~= K(s) * L / T: the planted sweep covers 2 L in (1 - s) T; K(0.25) = K_SPEED."""
+    return K_SPEED * (1.0 - S_FF) / (1.0 - s)
+
+
+def params_from_action(a):
+    """Absolute mapping of an action in [-1, 1]^9 to the parameter ranges."""
+    lo, hi = jp.asarray(PARAM_LO), jp.asarray(PARAM_HI)
+    return lo + (jp.clip(a, -1.0, 1.0) + 1.0) * 0.5 * (hi - lo)
+
+
+def params_to_norm(params):
+    """Gait parameters -> [-1, 1] (inverse of params_from_action), for the observation."""
+    lo, hi = jp.asarray(PARAM_LO), jp.asarray(PARAM_HI)
+    return 2.0 * (params - lo) / (hi - lo) - 1.0
+
+
+def rate_limit(params_prev, target, dt, full_range_s):
+    """Move each parameter toward its target: L, H, T through their range in full_range_s,
+    s and lam in PATTERN_RATE_S."""
+    rate = jp.asarray([full_range_s] * 7 + [PATTERN_RATE_S] * 2, dtype=jp.float32)
+    step = (jp.asarray(PARAM_HI) - jp.asarray(PARAM_LO)) * dt / rate
+    return params_prev + jp.clip(target - params_prev, -step, step)
+
+
+def initial_params():
+    """Standing still: L = 0, H = 0, T = T_INIT, the original s and lam."""
+    return jp.array([0.0] * 6 + [T_INIT, S_FF, LAM_FF], dtype=jp.float32)
+
+
+def feedforward_params(v_cmd, yaw_cmd):
+    """Commanded speed [m/s] and yaw rate [rad/s] -> the original gait as 9 parameters.
+    Curvature kappa = yaw / v (+ = left); the inner side steps r times as far as the outer. The
+    cycle stays FF_T unless the outer step would exceed FF_L_OUT_MAX, then it gets shorter
+    (down to T_MIN)."""
+    av = jp.abs(v_cmd)
+    sgn = jp.where(v_cmd < 0, -1.0, 1.0)
+    kappa = jp.where(av > 1e-4, yaw_cmd / jp.where(av > 1e-4, v_cmd, 1.0), 0.0)
+    r = jp.clip(1.0 - jp.abs(kappa) / KAPPA_PIVOT, 0.0, 1.0)
+    l_mean_max = FF_L_OUT_MAX * (1.0 + r) / 2.0
+    T = jp.clip(l_mean_max * K_SPEED / jp.maximum(av, 1e-4), T_MIN, FF_T)
+    l_mean = av * T / K_SPEED
+    outer, inner = 2.0 * l_mean / (1.0 + r), 2.0 * l_mean * r / (1.0 + r)
+    left = jp.where(kappa > 0, inner, outer)
+    right = jp.where(kappa > 0, outer, inner)
+    L = sgn * jp.stack([left, right, left, right])
+    rest = jp.stack([jp.asarray(FF_H[0]), jp.asarray(FF_H[1]), T, jp.asarray(S_FF), jp.asarray(LAM_FF)])
+    return jp.concatenate([L, rest]).astype(jp.float32)
+
+
+def params_ff_residual(v_cmd, yaw_cmd, a):
+    """Feed-forward + policy correction a in [-1, 1]^9: L, H, s, lam additive (* RESIDUAL),
+    T relative (T_ff * (1 + 0.3 a)), clipped to PARAM_LO .. PARAM_HI."""
+    ff = feedforward_params(v_cmd, yaw_cmd)
+    a = jp.clip(a, -1.0, 1.0)
+    p = ff + a * jp.asarray(RESIDUAL)
+    p = p.at[6].set(ff[6] * (1.0 + a[6] * RESIDUAL[6]))
+    return jp.clip(p, jp.asarray(PARAM_LO), jp.asarray(PARAM_HI))
+
+
+def phase_shift_step(prev, a, max_shift, dt, full_range_s):
+    """Applied per-leg phase shifts move toward a * max_shift, at most 2 max_shift dt / full_range_s per step."""
+    target = jp.clip(a, -1.0, 1.0) * max_shift
+    step = 2.0 * max_shift * dt / full_range_s
+    return prev + jp.clip(target - prev, -step, step)

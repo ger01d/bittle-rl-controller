@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Training output
+runs/
+
+# Firmware build folders
+firmware/build*/
+
+# Third-party firmware drivers (python scripts/fetch_firmware_deps.py)
+firmware/*/ESP32Servo.*
+firmware/*/ESP32PWM.*
+firmware/*/ESP32Tone.*
+firmware/*/analogWrite.*
+firmware/*/I2Cdev.*
+firmware/*/MPU6050.*
+firmware/*/MPU6050_6Axis_MotionApps_V6_12.h
+firmware/*/helper_3dmath.h
+firmware/*/ICM42670P.*
+firmware/*/inv_imu*
+firmware/*/InvError.h
+firmware/*/InvExport.h
+firmware/*/inv_time.c
+firmware/*/petoi_icm42670p.*
+
+# Evaluation output
+*.mp4
+*_path.png
+report*.json
+
+# Full-size video source (73 MB); the README uses the compressed docs/media/bittle-rl-controller.gif
+docs/media/*_original.*

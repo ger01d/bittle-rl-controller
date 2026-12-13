@@ -1,0 +1,96 @@
+"""The IK gait layer (bittle_rl_controller/ik_gait_gen.py)."""
+import os
+
+import jax.numpy as jp
+import numpy as np
+import pytest
+
+from bittle_rl_controller import ik_gait_gen as g
+from bittle_rl_controller import symmetry
+from bittle_rl_controller.config import DEFAULTS
+
+POSE = DEFAULTS["model"]["default_pose_deg"]
+CX, CH = g.stance_centres(POSE)
+DATA = os.path.join(os.path.dirname(__file__), "data")
+
+
+def test_reproduces_the_original_gait_table():
+    """s = 0.25, lam = 0.25: the 4-beat walk of kinematic-model-opencat (57 frames, step 3.5 cm,
+    lift front 0.5 / rear 2.0 cm, integer frame shifts of the original table)."""
+    tab = np.load(os.path.join(DATA, "original_gait_table.npy"))
+    off = (28 / 57, 0.0, 43 / 57, 14 / 57)
+    params = jp.array([3.5] * 4 + [0.5, 2.0, 1.5, 0.25, 0.25])
+    for f in range(57):
+        np.testing.assert_allclose(np.asarray(g.joint_deg(f / 57, params, CX, CH, off)), tab[f], atol=1e-3)
+
+
+def test_zero_step_is_the_default_pose():
+    for ph in (0.0, 0.3, 0.77):
+        np.testing.assert_allclose(np.asarray(g.joint_deg(ph, g.initial_params(), CX, CH, g.gait_offsets(1.0, 0.25))),
+                                   POSE, atol=1e-3)
+
+
+def test_ik_fk_round_trip():
+    for dx, dz in [(1.0, -8.0), (-2.5, -7.0), (3.0, -6.5)]:
+        q1, q2 = g.ik_2link(jp.float32(dx), jp.float32(dz))
+        x, z = g.fk_2link(q1, q2)
+        assert float(x) == pytest.approx(dx, abs=1e-4) and float(z) == pytest.approx(dz, abs=1e-4)
+
+
+def test_rear_lag_walk_to_trot_never_pace():
+    for lam in (0.25, 0.3, 0.4, 0.5):
+        for d in np.linspace(-1, 1, 21):
+            lag = float(g.rear_lag(d, lam))
+            assert 0.25 - 1e-6 <= lag <= 0.75 + 1e-6          # pace would be lag 0 (= 1)
+    np.testing.assert_allclose(np.asarray(g.gait_offsets(1.0, 0.25)), [0.5, 0.0, 0.75, 0.25])
+    np.testing.assert_allclose(np.mod(np.asarray(g.gait_offsets(-1.0, 0.25)), 1.0), [0.5, 0.0, 0.25, 0.75])
+    for d in (1.0, 0.3, -1.0):                                 # trot: diagonal pairs together
+        o = np.mod(np.asarray(g.gait_offsets(d, 0.5)), 1.0)
+        assert o[0] == pytest.approx(o[3]) and o[1] == pytest.approx(o[2])
+
+
+def test_direction_turnover_is_rate_limited():
+    back = jp.array([-3.0] * 4 + [0.5, 2.0, 1.5, 0.25, 0.25])
+    assert float(g.direction_target(back)) == -1.0
+    d = g.direction_step(jp.array(1.0), back, 0.02)
+    assert float(d) == pytest.approx(1.0 - 2 * 0.02 / g.DIR_RATE_S)
+
+
+def test_feedforward_speed_model_and_curves():
+    a = np.asarray(g.feedforward_params(jp.float32(0.055), jp.float32(0.0)))
+    assert a[6] == pytest.approx(1.5) and g.K_SPEED * a[0] / a[6] == pytest.approx(0.055, rel=1e-4)
+    a = np.asarray(g.feedforward_params(jp.float32(0.15), jp.float32(0.0)))   # shorter cycle, outer step 3.5
+    assert a[6] == pytest.approx(g.FF_L_OUT_MAX * g.K_SPEED / 0.15, rel=1e-5) and a[0] == pytest.approx(3.5, rel=1e-5)
+    a = np.asarray(g.feedforward_params(jp.float32(0.1), jp.float32(0.25)))   # kappa 2.5 left: left legs inner
+    assert a[0] < a[1] and a[2] < a[3]
+    b = np.asarray(g.feedforward_params(jp.float32(-0.1), jp.float32(-0.25)))  # backward: negative steps
+    np.testing.assert_allclose(b[:4], -a[:4], rtol=1e-6)
+    assert float(g.k_speed(0.25)) == pytest.approx(g.K_SPEED)
+
+
+def test_residual_ranges_and_rate_limit():
+    p = np.asarray(g.params_ff_residual(jp.float32(0.055), jp.float32(0.0), jp.array([0.0] * 6 + [1.0, 0.0, 1.0])))
+    assert p[6] == pytest.approx(1.5 * 1.3) and p[8] == pytest.approx(0.5)            # relative T, lam -> trot
+    p = np.asarray(g.params_ff_residual(jp.float32(0.055), jp.float32(0.0), jp.array([0.0] * 6 + [-1.0] * 3)))
+    assert p[6] == pytest.approx(1.5 * 0.7) and p[7] == pytest.approx(0.2) and p[8] == pytest.approx(0.25)
+    a = jp.array([-1.0, 1.0, 0.0, 0.5, -1.0, 1.0, 0.0, 1.0, -1.0])
+    np.testing.assert_allclose(np.asarray(g.params_to_norm(g.params_from_action(a))), np.asarray(a), atol=1e-6)
+    q = g.rate_limit(g.initial_params(), g.params_from_action(a), 0.02, 0.3)
+    rate = np.array([0.3] * 7 + [g.PATTERN_RATE_S] * 2)
+    step = (g.PARAM_HI - g.PARAM_LO) * 0.02 / rate
+    assert np.all(np.abs(np.asarray(q - g.initial_params())) <= step + 1e-6)
+
+
+@pytest.mark.parametrize("d", [1.0, -1.0, 0.3])
+def test_mirror_is_half_a_cycle_later(d):
+    """Mirrored parameters and shifts at phase + 1/2 give the mirrored joint angles, so the obs
+    mirror map (phase sin/cos sign flip) is exact."""
+    rng = np.random.default_rng(5)
+    for _ in range(5):
+        prm = jp.asarray(g.params_from_action(jp.asarray(rng.uniform(-1, 1, 9))))
+        dphi = jp.asarray(rng.uniform(-0.1, 0.1, 4))
+        ph = rng.uniform()
+        a = np.asarray(g.joint_deg(ph, prm, CX, CH, g.gait_offsets(d, prm[8]) + dphi))
+        full = jp.concatenate([prm, dphi])[symmetry.ACT_PERM]
+        b = np.asarray(g.joint_deg(ph + 0.5, full[:9], CX, CH, g.gait_offsets(d, full[8]) + full[9:]))
+        np.testing.assert_allclose(b, a[symmetry.JOINT_PERM], atol=1e-3)

@@ -1,0 +1,175 @@
+"""Run configuration. DEFAULTS is the released baseline (pretrained/bittle_walk, trained with seed 1).
+
+A config is a nested dict:
+    reward     -- reward weights (env.BittleEnv)
+    command    -- walking command sampled during training (speed, curvature, backward)
+    model      -- robot model and the IK gait layer
+    ppo        -- arguments of brax.training.agents.ppo.train
+    network    -- policy / value MLP layout
+    symmetry   -- weight of the mirror-symmetry loss (symmetry.py)
+    early_stop -- stop collapsed runs early
+
+YAML files may `extends: other.yaml` (relative to the file) and list only what they change.
+CLI overrides use dotted keys: `--set ppo.num_timesteps=1000000`.
+"""
+import copy
+import json
+import os
+
+DEFAULTS = {
+    "description": "bittle_walk: forward 0.03-0.20 m/s, backward 0.03-0.20 m/s, curves R >= 0.4 m",
+    "reward": {
+        # Speed tracking: tent around the commanded speed (max at the command, 0 at standing and
+        # at twice the command), measured along the moving heading reference.
+        "fac_vel_tracking": 5.0,
+        # Yaw-rate tracking: fac * exp(-(EMA yaw rate - commanded)^2 / sigma^2)
+        "fac_yaw_track": 2.0,
+        "yaw_track_sigma": 0.08,       # [rad/s]
+        "yaw_track_tau_s": 0.25,       # EMA time constant of the body yaw rate [s]
+        # Heading error to the reference (yaw^2, clipped to 0.5 rad) and sideways speed^2
+        "fac_heading": 50.0,
+        "fac_lateral": 10.0,
+        "fac_orient_roll": 25.0,       # body roll (up-vector y component squared)
+        "fac_slew": 0.016,             # commanded joint speed above slew_limit_deg_s, squared
+        "slew_limit_deg_s": 900.0,
+        "fac_ik_smooth": 5.0,          # squared step change of the applied gait parameters
+        # Termination
+        "fallen_up_threshold": 0.0,    # body up-vector z below this = fallen
+        "fall_cost": 20.0,             # reward on the falling step (not * dt; ~ a good episode)
+        "lift_height": 0.008,          # paw height [m] that counts as lifted (critic features)
+    },
+    "command": {
+        "vx_range": [0.03, 0.20],      # forward speed [m/s]
+        "resample_s": [2.0, 5.0],      # a new command every U(resample_s) seconds
+        "obs_scale": 0.1,              # obs = vx / obs_scale (firmware CMD_OBS_SCALE)
+        "curv_max": 2.5,               # curvature kappa ~ U(+-curv_max) [1/m] (+ = left); 0 = straight only
+        "p_straight": 0.25,            # probability of kappa = 0
+        "yaw_obs_scale": 0.25,         # obs = omega / yaw_obs_scale, omega = kappa * vx
+        "vx_back_range": [-0.20, -0.03],   # backward speed [m/s]; [] = forward only
+        "p_back": 0.3,                 # probability of a backward command
+        "curv_back": True,             # curves also when walking backward
+    },
+    "model": {
+        # Measured servo / robot model (P1S datasheet + fits of step / chirp tests on the robot)
+        "kp": 5.0,                     # servo position gain [N m/rad]
+        "forcerange": 0.3,             # servo torque limit [N m]
+        "damping": 0.0186,             # joint damping [N m s/rad]
+        "armature": 0.00025,           # rotor + gear inertia [kg m^2]
+        "frictionloss": 0.02,          # joint friction [N m]
+        "battery_pos": [-0.013, 0.0, -0.015],   # battery in the body frame [m] (front of the belly slot)
+        "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
+        "joint_vel_obs": "firmware",   # "firmware": joint-velocity obs from the firmware's actuator
+                                       # model of the commands (as on the robot) | "sim": true velocity
+        # Default stance [deg] and action range, env joint order [LFs, LFe, RFs, RFe, LBh, LBk, RBh, RBk]
+        "default_pose_deg": [51.0, -5.0, 51.0, -5.0, 72.0, 3.0, 72.0, 3.0],
+        "joint_range_deg": [40.0, 20.0, 40.0, 20.0, 40.0, 50.0, 40.0, 50.0],
+        # IK gait layer (ik_gait_gen): rate limits of the gait parameters and per-leg phase shifts
+        "ik_param_rate_s": 0.3,        # time for L, H, T to move through their full range [s]
+        "ik_phase_shift": 0.1,         # per-leg phase shift +- this many cycles
+        "ik_phase_shift_rate_s": 0.3,  # time for a shift to move through its full range [s]
+    },
+    "ppo": {
+        "num_timesteps": 60_000_000,
+        "episode_length": 250,
+        "action_repeat": 1,
+        "num_envs": 8192,
+        "unroll_length": 20,
+        "num_minibatches": 32,
+        "num_updates_per_batch": 4,
+        "batch_size": 256,
+        "clipping_epsilon": 0.2,
+        "learning_rate": 3e-4,
+        "entropy_cost": 0.005,
+        "discounting": 0.97,
+        "normalize_observations": False,
+        "num_evals": 13,
+        "num_eval_envs": 128,
+        "max_grad_norm": 1.0,
+        "learning_rate_schedule": None,
+        "desired_kl": 0.01,
+        "bootstrap_on_timeout": True,
+        "seed": 0,
+        "log_training_metrics": True,
+        "training_metrics_steps": 1_000_000,
+    },
+    "network": {
+        "policy_layers": [128, 64, 32],
+        "value_layers": [128, 64, 32],
+        "activation": "leaky_relu",
+    },
+    "symmetry": {
+        "weight": 4.0,                 # mirror-symmetry loss (symmetry.py); 0 = off
+    },
+    "early_stop": {                    # stop when an eval drops > drop below the best (once best >= min_best)
+        "enabled": True,
+        "drop": 10.0,
+        "min_best": 3.0,
+    },
+}
+
+
+def _deep_merge(base, update):
+    out = copy.deepcopy(base)
+    for key, val in update.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], val)
+        else:
+            out[key] = copy.deepcopy(val)
+    return out
+
+
+def _check_keys(cfg, ref=DEFAULTS, path=""):
+    """Reject keys that do not exist in DEFAULTS -- a typo would otherwise be silently ignored."""
+    for key, val in cfg.items():
+        if key in ("extends", "run_name", "versions"):
+            continue
+        if key not in ref:
+            raise KeyError(f"unknown config key: {path}{key}")
+        if isinstance(val, dict) and isinstance(ref[key], dict):
+            _check_keys(val, ref[key], f"{path}{key}.")
+
+
+def load_file(path):
+    """Load a YAML (or JSON) config file, resolving `extends` chains."""
+    with open(path) as f:
+        if path.endswith(".json"):
+            data = json.load(f)
+        else:
+            import yaml
+            data = yaml.safe_load(f) or {}
+    parent = data.pop("extends", None)
+    base = load_file(os.path.join(os.path.dirname(os.path.abspath(path)), parent)) if parent else {}
+    return _deep_merge(base, data)
+
+
+def _parse_value(text):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def apply_overrides(cfg, overrides):
+    """Apply `section.key=value` overrides; values are parsed as JSON where possible."""
+    for item in overrides or []:
+        key, sep, raw = item.partition("=")
+        if not sep:
+            raise ValueError(f"override must look like key=value: {item!r}")
+        parts = key.split(".")
+        node = cfg
+        for p in parts[:-1]:
+            node = node.setdefault(p, {})
+        node[parts[-1]] = _parse_value(raw)
+    return cfg
+
+
+def build(path=None, overrides=None):
+    """DEFAULTS <- file (with extends) <- CLI overrides, validated."""
+    cfg = copy.deepcopy(DEFAULTS)
+    if path:
+        file_cfg = load_file(path)
+        _check_keys(file_cfg)
+        cfg = _deep_merge(cfg, file_cfg)
+    ov = apply_overrides({}, overrides)
+    _check_keys(ov)
+    return _deep_merge(cfg, ov)

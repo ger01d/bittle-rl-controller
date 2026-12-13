@@ -1,0 +1,12 @@
+# Tiny CPU run (a minute or two) to check that the training pipeline works. It does not learn to walk.
+#   python -m bittle_rl_controller.train --config configs/examples/smoke.yaml --run-name smoke
+extends: ../bittle_walk.yaml
+description: "smoke test"
+ppo:
+  num_timesteps: 65536
+  num_envs: 128
+  batch_size: 64
+  num_minibatches: 4
+  num_evals: 2
+  num_eval_envs: 16
+  training_metrics_steps: 0

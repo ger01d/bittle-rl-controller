@@ -1,0 +1,18 @@
+# The released baseline (pretrained/bittle_walk was trained with this config and ppo.seed 1).
+# Every value lives in bittle_rl_controller/config.py (DEFAULTS); this file only names the most
+# useful ones. A variant: copy this file (or `extends: bittle_walk.yaml`) and change what you need.
+description: "bittle_walk: forward 0.03-0.20 m/s, backward 0.03-0.20 m/s, curves R >= 0.4 m"
+command:
+  vx_range: [0.03, 0.20]          # forward speed [m/s]
+  vx_back_range: [-0.20, -0.03]   # backward speed [m/s]; [] = forward only
+  p_back: 0.3                     # share of backward commands
+  curv_max: 2.5                   # curvature [1/m] (radius >= 0.4 m); 0 = straight only
+  curv_back: true                 # curves also backward
+reward:
+  fac_vel_tracking: 5.0           # speed tracking
+  fac_yaw_track: 2.0              # turn-rate tracking
+  fac_heading: 50.0               # heading error to the commanded path
+  fac_orient_roll: 25.0           # body roll
+  slew_limit_deg_s: 900.0         # joint speeds above this are penalised (servo protection)
+ppo:
+  num_timesteps: 60000000         # ~10 min on one L40S / A100 GPU

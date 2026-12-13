@@ -1,0 +1,191 @@
+{
+  "policy_name": "bittle_walk",
+  "bin_bytes": 68032,
+  "bin_crc32": "e16dede7",
+  "mlp_max_abs_err_vs_jax": 3.648577615034121e-07,
+  "constants": {
+    "default_angles_deg": [
+      51.0,
+      -5.0,
+      51.0,
+      -5.0,
+      72.0,
+      3.0,
+      72.0,
+      3.0
+    ],
+    "joint_range_deg": [
+      40.0,
+      20.0,
+      40.0,
+      20.0,
+      40.0,
+      50.0,
+      40.0,
+      50.0
+    ],
+    "joint_min_deg": [
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0
+    ],
+    "joint_max_deg": [
+      80.0,
+      110.0,
+      80.0,
+      110.0,
+      110.0,
+      110.0,
+      110.0,
+      110.0
+    ],
+    "bound_ang_deg": 110.0,
+    "ang_factor": 0.1,
+    "joint_vel_max": 10.0,
+    "sim_kp": 5.0,
+    "sim_forcerange": 0.3,
+    "sim_damping": 0.0186,
+    "sim_frictionloss": 0.02,
+    "sim_dt": 0.004,
+    "sim_nframes": 5,
+    "sim_inertia": [
+      0.00029299089285811283,
+      0.0002551483209268531,
+      0.00029299089285811283,
+      0.0002551483209268531,
+      0.0002952359617893972,
+      0.0002551483209268531,
+      0.0002952359617893972,
+      0.0002551483209268531
+    ]
+  },
+  "joint_ranges": [
+    {
+      "joint": "LF_shoulder",
+      "sim_min_deg": 18.369191646575928,
+      "sim_max_deg": 75.15024518966675,
+      "firmware_clamp_deg": [
+        -200.0,
+        80.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "LF_elbow",
+      "sim_min_deg": -17.441478967666626,
+      "sim_max_deg": 15.792582035064697,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RF_shoulder",
+      "sim_min_deg": 23.512681484222412,
+      "sim_max_deg": 74.38898658752441,
+      "firmware_clamp_deg": [
+        -200.0,
+        80.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RF_elbow",
+      "sim_min_deg": -17.236061096191406,
+      "sim_max_deg": 15.817034244537354,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "LB_hip",
+      "sim_min_deg": 42.686068534851074,
+      "sim_max_deg": 91.28893208503723,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "LB_knee",
+      "sim_min_deg": -25.782445192337036,
+      "sim_max_deg": 39.86484098434448,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RB_hip",
+      "sim_min_deg": 42.77901363372803,
+      "sim_max_deg": 91.41378831863403,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RB_knee",
+      "sim_min_deg": -25.700169920921326,
+      "sim_max_deg": 30.06407904624939,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    }
+  ],
+  "velocity_estimate": [
+    {
+      "corr": 0.9999999999980596,
+      "rmse": 4.6171984913824675e-07,
+      "true_std": 0.23420172929763794
+    },
+    {
+      "corr": 0.9999999999999143,
+      "rmse": 8.05458715215415e-08,
+      "true_std": 0.1922040581703186
+    },
+    {
+      "corr": 0.9999999999978859,
+      "rmse": 4.773108403664078e-07,
+      "true_std": 0.23213598132133484
+    },
+    {
+      "corr": 0.9999999999999108,
+      "rmse": 8.159802699851117e-08,
+      "true_std": 0.1909867823123932
+    },
+    {
+      "corr": 0.9999999999965523,
+      "rmse": 5.532593740754849e-07,
+      "true_std": 0.21063882112503052
+    },
+    {
+      "corr": 0.9999999999998586,
+      "rmse": 1.229666215677209e-07,
+      "true_std": 0.22962729632854462
+    },
+    {
+      "corr": 0.9999999999964234,
+      "rmse": 5.714960401447176e-07,
+      "true_std": 0.2136235237121582
+    },
+    {
+      "corr": 0.999999999999878,
+      "rmse": 1.1433311111264554e-07,
+      "true_std": 0.2275405079126358
+    }
+  ]
+}

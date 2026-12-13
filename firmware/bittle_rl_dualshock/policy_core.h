@@ -1,0 +1,455 @@
+// Pure policy math of the Bittle RL firmware -- no Arduino dependencies, so the very same code
+// is compiled on the host by tests/test_firmware_core.py (g++) and checked against the sim.
+// Python reference: bittle_rl_controller/firmware_model.py. policy.bin layout: bittle_rl_controller/export.py.
+#pragma once
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#ifndef POLICY_IK
+#define PC_OBS 32                 // observation size the firmware builds (30 + speed command)
+#define PC_NOUT 8                 // policy outputs (means) = joint actions
+#else
+// action_space "ik" (bittle_rl_controller/ik_gait_gen.py, fork bittle_rl_controller_ik): the policy
+// outputs 7 gait parameters; the IK layer below turns them into the 8 joint targets. Obs: the
+// 'last action' slot holds the applied parameters (7, normalised) + gait phase (sin, cos) -> 33.
+#if defined(IK_GAIT_FAMILY)
+// + gait family (needs IK_PHASE_SHIFT_ON): 9 gait
+// parameters (+ swing fraction s, rear lag lam) + 4 phase shifts = 13 outputs; obs [22:31] params,
+// [31:33] phase sin/cos, [33:37] shifts, command [37:39].
+#ifndef IK_PHASE_SHIFT_ON
+#error "IK_GAIT_FAMILY needs IK_PHASE_SHIFT_ON"
+#endif
+#define PC_OBS 39
+#define PC_NOUT 13
+#elif !defined(IK_PHASE_SHIFT_ON)
+#define PC_OBS 33
+#define PC_NOUT 7
+#else
+// + per-leg phase shifts (model.ik_phase_shift): 4 more outputs, the
+// applied shifts (/ IK_PHASE_SHIFT) in obs[31:35], command in [35:37].
+#define PC_OBS 37
+#define PC_NOUT 11
+#endif
+#endif
+#define CMD_OBS_SCALE 0.1f        // obs[PC_OBS-2] = vx_cmd / CMD_OBS_SCALE (= config command.obs_scale)
+#define YAW_OBS_SCALE 0.25f       // obs[PC_OBS-1] = yaw rate cmd / YAW_OBS_SCALE (= command.yaw_obs_scale)
+#define PC_ACT 8                  // walking joints (joint-space actions / targets)
+#define POLICY_MAX_LAYERS 8
+#define POLICY_MAX_WIDTH 128      // scratch buffer size for hidden activations
+
+struct PolicyCfg {
+  char name[32];
+  bool fromFlash;
+  int nLayers, layerIn[POLICY_MAX_LAYERS], layerOut[POLICY_MAX_LAYERS];
+  const float *W[POLICY_MAX_LAYERS], *B[POLICY_MAX_LAYERS];
+  float defaultDeg[8], rangeDeg[8], minDeg[8], maxDeg[8], boundDeg, angFactor, jointVelMax;
+  float kp, forceRange, damping, frictionLoss, dt, inertia[8];
+  int nFrames;
+  int nTest;
+  const float *testObs, *testAct;
+};
+
+// ---------------------------------------------------------------- CRC32 (= Python zlib.crc32)
+inline uint32_t crc32Update(uint32_t crc, const uint8_t *buf, size_t len) {
+  crc = ~crc;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= buf[i];
+    for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+// ---------------------------------------------------------------- policy.bin parser
+// On success `out` points into `blob` (keep it allocated). Returns an error string or nullptr.
+inline const char *parsePolicyBlob(const uint8_t *blob, size_t len, PolicyCfg &out) {
+  if (len < 64) return "too short";
+  uint32_t crcStored;
+  memcpy(&crcStored, blob + len - 4, 4);
+  if (crc32Update(0, blob, len - 4) != crcStored) return "CRC mismatch";
+  if (memcmp(blob, "BRLP", 4) != 0) return "bad magic";
+  size_t off = 4;
+  auto u16 = [&]() { uint16_t v; memcpy(&v, blob + off, 2); off += 2; return (int)v; };
+  auto u32 = [&]() { uint32_t v; memcpy(&v, blob + off, 4); off += 4; return (int)v; };
+  auto f32 = [&]() { float v; memcpy(&v, blob + off, 4); off += 4; return v; };
+  int version = u16(), nObs = u16(), nAct = u16(), nLayers = u16();
+  if (version != 2) return "unsupported format version (firmware reads v2)";
+  if (nObs != PC_OBS) return "obs size differs from firmware (controller firmware: 32 = with speed command)";
+  if (nAct != PC_NOUT) return "act size differs from firmware";
+  if (nLayers < 1 || nLayers > POLICY_MAX_LAYERS) return "bad layer count";
+  out.nLayers = nLayers;
+  for (int k = 0; k < nLayers; k++) out.layerIn[k] = u32();
+  for (int k = 0; k < nLayers; k++) out.layerOut[k] = u32();
+  if (out.layerIn[0] != nObs || out.layerOut[nLayers - 1] != 2 * nAct) return "bad in/out layer";
+  for (int k = 0; k < nLayers; k++) {
+    if (out.layerOut[k] > POLICY_MAX_WIDTH) return "layer wider than scratch buffer";
+    if (k > 0 && out.layerIn[k] != out.layerOut[k - 1]) return "layers do not chain";
+  }
+  for (int i = 0; i < 8; i++) out.defaultDeg[i] = f32();
+  for (int i = 0; i < 8; i++) out.rangeDeg[i] = f32();
+  for (int i = 0; i < 8; i++) out.minDeg[i] = f32();
+  for (int i = 0; i < 8; i++) out.maxDeg[i] = f32();
+  out.boundDeg = f32(); out.angFactor = f32(); out.jointVelMax = f32(); out.kp = f32();
+  out.forceRange = f32(); out.damping = f32(); out.frictionLoss = f32(); out.dt = f32();
+  out.nFrames = u32();
+  for (int i = 0; i < 8; i++) out.inertia[i] = f32();
+  memcpy(out.name, blob + off, 32); out.name[31] = 0; off += 32;
+  out.nTest = u32();
+  for (int k = 0; k < nLayers; k++) {
+    size_t wBytes = (size_t)out.layerIn[k] * out.layerOut[k] * 4, bBytes = (size_t)out.layerOut[k] * 4;
+    if (off + wBytes + bBytes > len - 4) return "truncated weights";
+    out.W[k] = (const float *)(blob + off); off += wBytes;
+    out.B[k] = (const float *)(blob + off); off += bBytes;
+  }
+  size_t tBytes = (size_t)out.nTest * (nObs + nAct) * 4;
+  if (off + tBytes != len - 4) return "size mismatch";
+  out.testObs = (const float *)(blob + off); off += (size_t)out.nTest * nObs * 4;
+  out.testAct = (const float *)(blob + off);
+  out.fromFlash = true;
+  return nullptr;
+}
+
+// ---------------------------------------------------------------- MLP
+// leaky_relu(0.01) on hidden layers; first PC_ACT outputs of the last layer are the Gaussian
+// mean -> tanh = deterministic brax action.
+inline void mlpForward(const PolicyCfg &p, const float *obs, float *action) {
+  static float buf0[POLICY_MAX_WIDTH], buf1[POLICY_MAX_WIDTH];
+  const float *input = obs;
+  float *output = buf0;
+  for (int layer = 0; layer < p.nLayers; layer++) {
+    int in_size = p.layerIn[layer], out_size = p.layerOut[layer];
+    output = (layer % 2 == 0) ? buf0 : buf1;
+    const float *W = p.W[layer], *B = p.B[layer];
+    bool last = (layer == p.nLayers - 1);
+    for (int j = 0; j < out_size; j++) {
+      float sum = B[j];
+      for (int i = 0; i < in_size; i++) sum += input[i] * W[i * out_size + j];
+      output[j] = last ? sum : ((sum > 0) ? sum : 0.01f * sum);
+    }
+    input = output;
+  }
+  for (int i = 0; i < PC_NOUT; i++) action[i] = tanhf(output[i]);
+}
+
+// env.step: joint target = clip(default + action * range, +-bound), then the per-joint
+// mechanical limits (front shoulders max 80 deg)   [degrees]
+inline void actionToTargets(const PolicyCfg &p, const float *action, float *deg) {
+  for (int i = 0; i < PC_ACT; i++) {
+    float d = p.defaultDeg[i] + action[i] * p.rangeDeg[i];
+    if (d > p.boundDeg) d = p.boundDeg;
+    if (d < -p.boundDeg) d = -p.boundDeg;
+    if (d > p.maxDeg[i]) d = p.maxDeg[i];
+    if (d < p.minDeg[i]) d = p.minDeg[i];
+    deg[i] = d;
+  }
+}
+
+// ---------------------------------------------------------------- SimActuator
+// Load-free model of the MuJoCo position actuator (Euler integrator: damping implicit,
+// frictionloss opposes but cannot reverse motion). Gives obs[14:22] = joint velocity.
+struct SimActuator {
+  const PolicyCfg *cfg;
+  float pos[PC_ACT];      // rad
+  float vel[PC_ACT];      // rad/s
+  float velFilt[PC_ACT];  // unused, kept for the diagnostic commands
+  explicit SimActuator(const PolicyCfg *c) : cfg(c) {}
+
+  void reset() {
+    for (int i = 0; i < PC_ACT; i++) {
+      pos[i] = cfg->defaultDeg[i] * 0.017453293f;
+      vel[i] = 0; velFilt[i] = 0;
+    }
+  }
+  void step(const float target_deg[PC_ACT]) {
+    const PolicyCfg &p = *cfg;
+    for (int i = 0; i < PC_ACT; i++) {
+      float target = target_deg[i] * 0.017453293f;
+      float I = p.inertia[i];
+      float dvFric = p.dt * p.frictionLoss / I;
+      float dampDiv = 1.0f + p.dt * p.damping / I;
+      for (int s = 0; s < p.nFrames; s++) {
+        float force = p.kp * (target - pos[i]);
+        if (force > p.forceRange) force = p.forceRange;
+        if (force < -p.forceRange) force = -p.forceRange;
+        float v = vel[i] + p.dt * force / I;
+        if (v > dvFric) v -= dvFric;
+        else if (v < -dvFric) v += dvFric;
+        else v = 0.0f;
+        vel[i] = v / dampDiv;
+        pos[i] += p.dt * vel[i];
+      }
+    }
+  }
+  float getVelNorm(int i) const {
+    float v = vel[i] / cfg->jointVelMax;
+    return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
+  }
+};
+
+// ---------------------------------------------------------------- quaternions (w,x,y,z)
+inline void quatMul(const float a[4], const float b[4], float out[4]) {
+  out[0] = a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3];
+  out[1] = a[0]*b[1] + a[1]*b[0] + a[2]*b[3] - a[3]*b[2];
+  out[2] = a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1];
+  out[3] = a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0];
+}
+inline void quatYawOnly(const float q[4], float out[4]) {
+  float yaw = atan2f(2.0f*(q[0]*q[3] + q[1]*q[2]), 1.0f - 2.0f*(q[2]*q[2] + q[3]*q[3]));
+  out[0] = cosf(yaw * 0.5f); out[1] = 0; out[2] = 0; out[3] = sinf(yaw * 0.5f);
+}
+// Heading reference (w, 0, 0, z) advanced by omega * dt about the vertical (env: psi_ref += omega*dt).
+inline void quatYawStep(float yRef[4], float omega, float dt) {
+  float psi = 2.0f * atan2f(yRef[3], yRef[0]) + omega * dt;
+  yRef[0] = cosf(0.5f * psi); yRef[1] = 0; yRef[2] = 0; yRef[3] = sinf(0.5f * psi);
+}
+// Anti-wind-up of the heading reference: keep it within +-maxErr [rad] of the measured heading
+// (qMj, MuJoCo axes). When the robot turns slower than commanded, the reference waits instead of
+// running away -- a large heading error is a state the policy never saw in training.
+inline void yawRefLimit(float yRef[4], const float qMj[4], float maxErr) {
+  float psiRef = 2.0f * atan2f(yRef[3], yRef[0]);
+  float psiImu = atan2f(2.0f*(qMj[0]*qMj[3] + qMj[1]*qMj[2]), 1.0f - 2.0f*(qMj[2]*qMj[2] + qMj[3]*qMj[3]));
+  float e = atan2f(sinf(psiRef - psiImu), cosf(psiRef - psiImu));
+  if (e > maxErr) e = maxErr;
+  if (e < -maxErr) e = -maxErr;
+  float psi = psiImu + e;
+  yRef[0] = cosf(0.5f * psi); yRef[1] = 0; yRef[2] = 0; yRef[3] = sinf(0.5f * psi);
+}
+inline void quatRemoveYaw(const float q[4], const float yRef[4], float out[4]) {
+  float yInv[4] = {yRef[0], 0, 0, -yRef[3]};
+  quatMul(yInv, q, out);
+}
+// v' = v + w*t + qv x t,  t = 2 qv x v
+inline void quatRotate(const float q[4], const float v[3], float out[3]) {
+  float t0 = 2.0f * (q[2]*v[2] - q[3]*v[1]);
+  float t1 = 2.0f * (q[3]*v[0] - q[1]*v[2]);
+  float t2 = 2.0f * (q[1]*v[1] - q[2]*v[0]);
+  out[0] = v[0] + q[0]*t0 + (q[2]*t2 - q[3]*t1);
+  out[1] = v[1] + q[0]*t1 + (q[3]*t0 - q[1]*t2);
+  out[2] = v[2] + q[0]*t2 + (q[1]*t1 - q[2]*t0);
+}
+
+// ---------------------------------------------------------------- observation
+// Exactly as bittle_rl_controller/env.py builds it (reference: firmware_model.imu_obs / joint_angle_obs):
+//   [0:4]   orientation relative to the heading at policy start (MuJoCo axes), w >= 0
+//   [4:6]   roll/pitch rate in that heading-referenced WORLD frame (env: cvel[body,:3]) =
+//           body-frame gyro rotated by q_rel, * angFactor, clipped to [-1,1]
+//   [6:14]  commanded joint angle of the last action (bound-clipped), normalised
+//   [14:22] SimActuator joint velocity / jointVelMax
+//   [22:30] last action
+//   [30:32] joystick command: vx_cmd / CMD_OBS_SCALE, yaw rate / YAW_OBS_SCALE (cmd[1] in rad/s)
+// yawRef is the heading reference: fixed at G start, advanced by quatYawStep with the
+// commanded yaw rate every control step on curves (env psi_ref).
+// qMj: IMU orientation in MuJoCo axes; wBody: body-frame gyro in MuJoCo axes [rad/s].
+// obs[0:22] (shared by joint and IK policies); lastAction = joint-space action (8).
+inline void buildObsHead(const PolicyCfg &p, const float qMj[4], const float yawRef[4],
+                         const float wBody[3], const float lastAction[PC_ACT],
+                         const SimActuator &sim, float *obs) {
+  float qrel[4];
+  quatRemoveYaw(qMj, yawRef, qrel);
+  if (qrel[0] < 0) { for (int k = 0; k < 4; k++) qrel[k] = -qrel[k]; }
+  for (int k = 0; k < 4; k++) obs[k] = qrel[k];
+
+  float ww[3];
+  quatRotate(qrel, wBody, ww);
+  for (int k = 0; k < 2; k++) {
+    float w = ww[k] * p.angFactor;
+    obs[4 + k] = w > 1.0f ? 1.0f : (w < -1.0f ? -1.0f : w);
+  }
+  float deg[PC_ACT];
+  actionToTargets(p, lastAction, deg);
+  for (int i = 0; i < PC_ACT; i++) obs[6 + i] = (deg[i] - p.defaultDeg[i]) / p.rangeDeg[i];
+  for (int i = 0; i < PC_ACT; i++) obs[14 + i] = sim.getVelNorm(i);
+}
+
+// Joint-space policy (32): + [22:30] last action, [30:32] command.
+inline void buildObsCore(const PolicyCfg &p, const float qMj[4], const float yawRef[4],
+                         const float wBody[3], const float lastAction[PC_ACT],
+                         const SimActuator &sim, const float cmd[2], float *obs) {
+  buildObsHead(p, qMj, yawRef, wBody, lastAction, sim, obs);
+  for (int i = 0; i < PC_ACT; i++) obs[22 + i] = lastAction[i];
+  obs[30] = cmd[0] / CMD_OBS_SCALE;
+  obs[31] = cmd[1] / YAW_OBS_SCALE;
+}
+
+// ---------------------------------------------------------------- IK gait (action_space "ik")
+// C++ twin of bittle_rl_controller/ik_gait_gen.py (feed-forward variant):
+// phase oscillator + the user's buildGait foot path + analytic 2-link IK. All lengths in cm.
+// Checked against the env step by step by tests/test_firmware_ik.py (g++ harness).
+static const float IK_UPPER = 4.5f, IK_LOWER = 5.0f;              // kinematics_bittle.py links
+#ifndef IK_GAIT_FAMILY
+#define IK_NPAR 7
+static const float IK_LO[IK_NPAR] = {-4.0f, -4.0f, -4.0f, -4.0f, 0.0f, 0.0f, 1.0f};   // PARAM_LO
+static const float IK_HI[IK_NPAR] = {4.0f, 4.0f, 4.0f, 4.0f, 1.5f, 2.5f, 2.5f};       // PARAM_HI
+static const float IK_RES[IK_NPAR] = {2.0f, 2.0f, 2.0f, 2.0f, 0.75f, 1.25f, 0.5f};    // RESIDUAL
+#else
+// gait family: + s (swing fraction), lam (rear lag); T down to 0.4 s, T correction relative (+-30 %)
+#define IK_NPAR 9
+static const float IK_LO[IK_NPAR] = {-4.0f, -4.0f, -4.0f, -4.0f, 0.0f, 0.0f, 0.4f, 0.2f, 0.25f};  // PARAM_LO_GF
+static const float IK_HI[IK_NPAR] = {4.0f, 4.0f, 4.0f, 4.0f, 1.5f, 2.5f, 2.5f, 0.5f, 0.5f};      // PARAM_HI_GF
+static const float IK_RES[IK_NPAR] = {2.0f, 2.0f, 2.0f, 2.0f, 0.75f, 1.25f, 0.3f, 0.25f, 0.25f}; // RESIDUAL_GF
+static const float IK_S_FF = 0.25f, IK_LAM_FF = 0.25f, IK_GF_RATE_S_PATTERN = 1.0f;
+#endif
+static const float IK_K_SPEED = 0.0265f, IK_KAPPA_PIVOT = 4.5f, IK_FF_T = 1.5f, IK_FF_L_OUT_MAX = 3.5f;
+static const float IK_FF_H_FRONT = 0.5f, IK_FF_H_REAR = 2.0f;
+static const float IK_DIR_L0 = 1.0f, IK_DIR_RATE_S = 0.5f;
+static const float IK_PI = 3.14159265358979f;
+
+struct IkState {
+  float params[IK_NPAR];   // applied gait parameters: L LF RF LB RB [cm], H front, H rear [cm], T [s]
+  float phase;             // global gait phase [cycles, 0..1)
+  float dir;               // walking direction -1..+1 (footfall order)
+  float cx[4], ch[4];      // stance centre per leg (paw x, height relative to the joint) [cm]
+  float dphi[4];           // applied per-leg phase shifts [cycles] (ik_phase_shift; 0 otherwise)
+};
+
+inline void ikFk(float q1, float q2, float &x, float &z) {
+  x = IK_UPPER * cosf(q1) + IK_LOWER * cosf(q1 + q2);
+  z = -(IK_UPPER * sinf(q1) + IK_LOWER * sinf(q1 + q2));
+}
+// Episode start (env reset): standing params (L = 0, H = 0, T = mid), phase 0, forward order.
+inline void ikReset(IkState &s, const PolicyCfg &p) {
+  for (int i = 0; i < 4; i++) s.params[i] = 0.0f;
+  s.params[4] = 0.0f; s.params[5] = 0.0f; s.params[6] = 0.5f * (1.0f + 2.5f);   // T_MIN, T_MAX: 1.75 s
+#ifdef IK_GAIT_FAMILY
+  s.params[7] = IK_S_FF; s.params[8] = IK_LAM_FF;
+#endif
+  s.phase = 0.0f; s.dir = 1.0f;
+  for (int k = 0; k < 4; k++) s.dphi[k] = 0.0f;
+  for (int k = 0; k < 4; k++) {
+    float x, z;
+    ikFk((p.defaultDeg[2 * k] + 90.0f) * 0.017453293f, (p.defaultDeg[2 * k + 1] - 90.0f) * 0.017453293f, x, z);
+    s.cx[k] = x; s.ch[k] = -z;
+  }
+}
+// The user's gait for the command: v [m/s], yaw rate [rad/s] -> 7 params (feedforward_params).
+inline void ikFeedforward(float v, float yaw, float out[IK_NPAR]) {
+  float av = fabsf(v), sgn = v < 0 ? -1.0f : 1.0f;
+  float kappa = av > 1e-4f ? yaw / v : 0.0f;
+  float r = 1.0f - fabsf(kappa) / IK_KAPPA_PIVOT;
+  r = r < 0 ? 0 : (r > 1 ? 1 : r);
+  float lMeanMax = IK_FF_L_OUT_MAX * (1.0f + r) / 2.0f;
+  float T = lMeanMax * IK_K_SPEED / (av > 1e-4f ? av : 1e-4f);
+  T = T < IK_LO[6] ? IK_LO[6] : (T > IK_FF_T ? IK_FF_T : T);
+  float lMean = av * T / IK_K_SPEED;
+  float outer = 2.0f * lMean / (1.0f + r), inner = 2.0f * lMean * r / (1.0f + r);
+  float left = kappa > 0 ? inner : outer, right = kappa > 0 ? outer : inner;
+  out[0] = sgn * left; out[1] = sgn * right; out[2] = sgn * left; out[3] = sgn * right;
+  out[4] = IK_FF_H_FRONT; out[5] = IK_FF_H_REAR; out[6] = T;
+#ifdef IK_GAIT_FAMILY
+  out[7] = IK_S_FF; out[8] = IK_LAM_FF;
+#endif
+}
+// buildGait: leg phase -> (lon, ver); swing 1/4 cycle, sweep 3/4.
+inline void ikGaitPath(float ph, float &lon, float &ver) {
+  float th = 2.0f * IK_PI * (ph - floorf(ph));
+  if (th <= IK_PI / 2) { lon = -cosf(2.0f * th); ver = sinf(2.0f * th); }
+  else { lon = cosf(2.0f / 3.0f * (th - IK_PI / 2)); ver = 0.0f; }
+}
+// gait_path_s: swing fraction sw (sw = 0.25: ikGaitPath).
+inline void ikGaitPathS(float ph, float sw, float &lon, float &ver) {
+  float p = ph - floorf(ph);
+  if (p <= sw) { float a = IK_PI * p / sw; lon = -cosf(a); ver = sinf(a); }
+  else { lon = cosf(IK_PI * (p - sw) / (1.0f - sw)); ver = 0.0f; }
+}
+inline void ikTwoLink(float dx, float dz, float &q1, float &q2) {
+  float d = sqrtf(dx * dx + dz * dz);
+  if (d < 1e-6f) d = 1e-6f;
+  float theta = atan2f(-dz, dx);
+  float ca = (IK_UPPER * IK_UPPER + d * d - IK_LOWER * IK_LOWER) / (2.0f * IK_UPPER * d);
+  float cb = (IK_UPPER * IK_UPPER + IK_LOWER * IK_LOWER - d * d) / (2.0f * IK_UPPER * IK_LOWER);
+  ca = ca < -1 ? -1 : (ca > 1 ? 1 : ca);
+  cb = cb < -1 ? -1 : (cb > 1 ? 1 : cb);
+  q1 = theta + acosf(ca);
+  q2 = -(IK_PI - acosf(cb));
+}
+// One control step (env.step, action_space "ik"): policy outputs a (tanh, 7 [+ 4 phase shifts if
+// dphiMax > 0]) + command the policy saw -> rate-limited params -> phase / direction [-> shifts]
+// -> foot path -> IK. Output: joint-space action (target - default) / range, unclipped
+// (actionToTargets clips like the env).
+inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float cmd[2],
+                   bool feedforward, float rateS, float jointAct[PC_ACT],
+                   float dphiMax = 0.0f, float dphiRateS = 0.3f) {
+  const float dt = p.dt * p.nFrames;
+  float target[IK_NPAR];
+  if (feedforward) {
+    ikFeedforward(cmd[0], cmd[1], target);
+    for (int i = 0; i < IK_NPAR; i++) {
+      float ai = a[i] < -1 ? -1 : (a[i] > 1 ? 1 : a[i]);
+      float t = target[i] + ai * IK_RES[i];
+#ifdef IK_GAIT_FAMILY
+      if (i == 6) t = target[6] * (1.0f + ai * IK_RES[6]);   // cycle correction relative
+#endif
+      target[i] = t < IK_LO[i] ? IK_LO[i] : (t > IK_HI[i] ? IK_HI[i] : t);
+    }
+  } else {
+    for (int i = 0; i < IK_NPAR; i++) {
+      float ai = a[i] < -1 ? -1 : (a[i] > 1 ? 1 : a[i]);
+      target[i] = IK_LO[i] + (ai + 1.0f) * 0.5f * (IK_HI[i] - IK_LO[i]);
+    }
+  }
+  for (int i = 0; i < IK_NPAR; i++) {
+#ifdef IK_GAIT_FAMILY
+    float step = (IK_HI[i] - IK_LO[i]) * dt / (i >= 7 ? IK_GF_RATE_S_PATTERN : rateS);
+#else
+    float step = (IK_HI[i] - IK_LO[i]) * dt / rateS;
+#endif
+    float d = target[i] - s.params[i];
+    s.params[i] += d > step ? step : (d < -step ? -step : d);
+  }
+  s.phase += dt / s.params[6];
+  s.phase -= floorf(s.phase);
+  float dTarget = 0.25f * (s.params[0] + s.params[1] + s.params[2] + s.params[3]) / IK_DIR_L0;
+  dTarget = dTarget < -1 ? -1 : (dTarget > 1 ? 1 : dTarget);
+  float dStep = 2.0f * dt / IK_DIR_RATE_S, dd = dTarget - s.dir;
+  s.dir += dd > dStep ? dStep : (dd < -dStep ? -dStep : dd);
+  float dc = s.dir < -1 ? -1 : (s.dir > 1 ? 1 : s.dir);
+#ifdef IK_GAIT_FAMILY
+  float lag = s.params[8] + 0.5f * (1.0f - dc) * (1.0f - 2.0f * s.params[8]);   // rear_lag(dir, lam)
+  float off[4] = {0.5f, 0.0f, 0.5f + lag, lag};                                  // gait_offsets
+#else
+  float off[4] = {0.5f, 0.0f, 0.5f + 0.25f * dc, 0.5f - 0.25f * dc};   // walk_offsets(dir)
+#endif
+  if (dphiMax > 0) {                       // per-leg phase shift: env residual_step + offsets
+    float stepPh = 2.0f * dphiMax * dt / dphiRateS;
+    for (int k = 0; k < 4; k++) {
+      float ak = a[IK_NPAR + k] < -1 ? -1 : (a[IK_NPAR + k] > 1 ? 1 : a[IK_NPAR + k]);
+      float d = ak * dphiMax - s.dphi[k];
+      s.dphi[k] += d > stepPh ? stepPh : (d < -stepPh ? -stepPh : d);
+      off[k] += s.dphi[k];
+    }
+  }
+  for (int k = 0; k < 4; k++) {
+    float lon, ver;
+#ifdef IK_GAIT_FAMILY
+    ikGaitPathS(s.phase + off[k], s.params[7], lon, ver);
+#else
+    ikGaitPath(s.phase + off[k], lon, ver);
+#endif
+    float H = k < 2 ? s.params[4] : s.params[5];
+    float x = s.cx[k] + s.params[k] * lon;
+    float h = s.ch[k] - H * ver;
+    float q1, q2;
+    ikTwoLink(x, -h, q1, q2);
+    float up = q1 * 57.29577951f - 90.0f, lo = q2 * 57.29577951f + 90.0f;
+    jointAct[2 * k] = (up - p.defaultDeg[2 * k]) / p.rangeDeg[2 * k];
+    jointAct[2 * k + 1] = (lo - p.defaultDeg[2 * k + 1]) / p.rangeDeg[2 * k + 1];
+  }
+}
+// IK policy obs (33): [0:22] head, [22:29] params normalised to [-1, 1], [29:31] phase sin/cos,
+// [31:33] command. lastJointAct = the joint-space action of the last step (ikStep output).
+// With phase shifts (dphiMax > 0): + [31:35] shifts / dphiMax, command at [35:37] (37).
+inline void buildObsCoreIk(const PolicyCfg &p, const float qMj[4], const float yawRef[4],
+                           const float wBody[3], const float lastJointAct[PC_ACT],
+                           const SimActuator &sim, const IkState &s, const float cmd[2], float *obs,
+                           float dphiMax = 0.0f) {
+  buildObsHead(p, qMj, yawRef, wBody, lastJointAct, sim, obs);
+  for (int i = 0; i < IK_NPAR; i++) obs[22 + i] = 2.0f * (s.params[i] - IK_LO[i]) / (IK_HI[i] - IK_LO[i]) - 1.0f;
+  const int ph = 22 + IK_NPAR;             // 29 (7 params) / 31 (gait family, 9)
+  obs[ph] = sinf(2.0f * IK_PI * s.phase);
+  obs[ph + 1] = cosf(2.0f * IK_PI * s.phase);
+  int c = ph + 2;
+  if (dphiMax > 0) { for (int k = 0; k < 4; k++) obs[ph + 2 + k] = s.dphi[k] / dphiMax; c = ph + 6; }
+  obs[c] = cmd[0] / CMD_OBS_SCALE;
+  obs[c + 1] = cmd[1] / YAW_OBS_SCALE;
+}

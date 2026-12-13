@@ -1,0 +1,9 @@
+# Installed into the Modal image by modal_train/train_modal.py. Same versions as ../requirements.txt
+# (CUDA build of jax), so trained params load locally.
+jax[cuda12]==0.9.2
+jaxlib==0.9.2
+flax==0.12.6
+brax==0.14.2
+mujoco==3.8.1
+mujoco-mjx==3.8.1
+pyyaml

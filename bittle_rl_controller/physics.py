@@ -1,0 +1,180 @@
+"""Plain-MuJoCo helpers for the robot model (no JAX): build the run's MJCF from the config,
+masses, stance, contacts, servo step response, joint inertia (export and tests)."""
+import math
+import os
+
+import mujoco
+import numpy as np
+
+MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model")
+MODEL_XML = os.path.join(MODEL_DIR, "bittle.xml")
+
+# Joint qpos order of the model == env joint order:
+# [LF_shoulder, LF_elbow, RF_shoulder, RF_elbow, LB_hip, LB_knee, RB_hip, RB_knee]
+JOINT_NAMES = [
+    "joint_left_upper_arm", "joint_left_lower_arm",
+    "joint_right_upper_arm", "joint_right_lower_arm",
+    "joint_left_upper_leg", "joint_left_lower_leg",
+    "joint_right_upper_leg", "joint_right_lower_leg",
+]
+# env.py default stance (degrees), same order
+STAND_POSE_DEG = [51.0, -5.0, 51.0, -5.0, 72.0, 3.0, 72.0, 3.0]
+STAND_POSE = dict(zip(JOINT_NAMES, np.deg2rad(STAND_POSE_DEG)))
+PAW_GEOMS = ["paw_LF", "paw_RF", "paw_LB", "paw_RB"]
+# Left/right body pairs that must mirror each other through the x-z plane
+MIRROR_PAIRS = [("left_upper_arm", "right_upper_arm"), ("lowleg1", "lowleg2"),
+                ("left_upper_leg", "right_upper_leg"), ("lowleg3", "lowleg4")]
+
+
+# Values written in model/bittle.xml (= config.DEFAULTS["model"])
+_MODEL_DEFAULTS = {"kp": 5.0, "forcerange": 0.3, "damping": 0.0186, "armature": 0.00025, "frictionloss": 0.02,
+                   "battery_pos": [-0.013, 0.0, -0.015]}
+
+
+def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
+    """MJCF text of the robot model for a config's `model` section.
+
+    Defaults (config.DEFAULTS["model"]) return the file unchanged. Otherwise the joint default
+    (damping / armature / frictionloss), the position-actuator default (kp / forcerange) and the
+    battery body position are rewritten; every pattern must match exactly once.
+    """
+    import re
+    with open(xml_path) as f:
+        text = f.read()
+    mc = dict(_MODEL_DEFAULTS)
+    mc.update({k: v for k, v in (model_cfg or {}).items() if k in _MODEL_DEFAULTS})
+    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS):
+        return text
+
+    def sub(pattern, repl):
+        nonlocal text
+        new, n = re.subn(pattern, repl, text)
+        if n != 1:
+            raise ValueError(f"model pattern matched {n} times: {pattern}")
+        text = new
+    g = lambda v: repr(float(v))  # noqa: E731
+    sub(r'<joint damping="[^"]*" armature="[^"]*" frictionloss="[^"]*"',
+        f'<joint damping="{g(mc["damping"])}" armature="{g(mc["armature"])}" frictionloss="{g(mc["frictionloss"])}"')
+    sub(r'<position kp="[^"]*" forcerange="[^"]*"/>',
+        f'<position kp="{g(mc["kp"])}" forcerange="{g(-mc["forcerange"])} {g(mc["forcerange"])}"/>')
+    x, y, z = (g(v) for v in mc["battery_pos"])
+    sub(r'<body name="battery" pos="[^"]*">', f'<body name="battery" pos="{x} {y} {z}">')
+    return text
+
+
+def load(xml_path=MODEL_XML):
+    m = mujoco.MjModel.from_xml_path(xml_path)
+    return m, mujoco.MjData(m)
+
+
+def set_pose(m, d, pose=STAND_POSE):
+    """Write joint angles into qpos and the same targets into ctrl (via actuator->joint map)."""
+    for name, val in pose.items():
+        d.qpos[m.jnt_qposadr[m.joint(name).id]] = val
+    for a in range(m.nu):
+        d.ctrl[a] = pose[m.joint(m.actuator_trnid[a, 0]).name]
+
+
+def body_masses(m):
+    return {m.body(b).name: float(m.body_mass[b]) for b in range(1, m.nbody)}
+
+
+def robot_inertia(m, d):
+    """Total mass, CoM and inertia tensor about the CoM (world frame) at the current pose."""
+    mujoco.mj_forward(m, d)
+    mass = m.body_mass[1:].sum()
+    com = (m.body_mass[1:, None] * d.xipos[1:]).sum(0) / mass
+    inertia = np.zeros((3, 3))
+    for b in range(1, m.nbody):
+        rot = d.ximat[b].reshape(3, 3)
+        r = d.xipos[b] - com
+        inertia += rot @ np.diag(m.body_inertia[b]) @ rot.T
+        inertia += m.body_mass[b] * (r @ r * np.eye(3) - np.outer(r, r))
+    return float(mass), com, inertia
+
+
+def stance(m, d, seconds=3.0, pose=STAND_POSE):
+    """Start at the stand pose on the floor (model's initial height) and let it settle."""
+    mujoco.mj_resetData(m, d)
+    set_pose(m, d, pose)
+    for _ in range(int(seconds / m.opt.timestep)):
+        mujoco.mj_step(m, d)
+    floor = m.geom("floor").id
+    touching = {}
+    for c in d.contact[: d.ncon]:
+        other = c.geom2 if c.geom1 == floor else c.geom1 if c.geom2 == floor else None
+        name = None
+        if other is None:  # self-collision
+            name = f"self:{m.geom(c.geom1).name or c.geom1}/{m.geom(c.geom2).name or c.geom2}"
+            touching[name] = min(touching.get(name, 1.0), c.dist)
+            continue
+        name = m.geom(other).name or f"geom{other}({m.body(m.geom_bodyid[other]).name})"
+        touching[name] = min(touching.get(name, 1.0), c.dist)
+    quat = d.qpos[3:7]
+    up_z = 1.0 - 2.0 * (quat[1] ** 2 + quat[2] ** 2)
+    paw_bottom = {}
+    for name in PAW_GEOMS:
+        g = m.geom(name).id
+        # lowest point of the paw surface: centre z minus the geom's extent along world z
+        r, half = m.geom_size[g][0], m.geom_size[g][1]
+        axis_z = d.geom_xmat[g].reshape(3, 3)[2, 2]
+        paw_bottom[name] = float(d.geom_xpos[g][2] - r - abs(axis_z) * half)
+    return {
+        "base_z": float(d.qpos[2]),
+        "up_z": float(up_z),
+        "base_xy_drift": float(np.linalg.norm(d.qpos[:2])),
+        "contacts": touching,           # geom name -> min contact distance [m]
+        "paw_bottom_z": paw_bottom,     # >0 means the paw floats above the floor
+    }
+
+
+def step_response(m, d, joint, amplitude_deg, pose=STAND_POSE, duration=0.6, control_dt=0.02):
+    """Step one joint with the body held fixed in the air; returns t63, t90 and peak speed."""
+    jid = m.joint(joint).id
+    qa, va = m.jnt_qposadr[jid], m.jnt_dofadr[jid]
+    act = [a for a in range(m.nu) if m.actuator_trnid[a, 0] == jid][0]
+    mujoco.mj_resetData(m, d)
+    set_pose(m, d, pose)
+    d.qpos[2] = 0.3
+    hold = d.qpos[:7].copy()
+
+    def advance():
+        mujoco.mj_step(m, d)
+        d.qpos[:7] = hold
+        d.qvel[:6] = 0.0
+
+    for _ in range(int(0.5 / m.opt.timestep)):
+        advance()
+    start = d.qpos[qa]
+    target = start - math.radians(amplitude_deg)
+    d.ctrl[act] = target
+    t, traj, vmax = 0.0, [], 0.0
+    while t < duration:
+        advance()
+        t += m.opt.timestep
+        traj.append((t, d.qpos[qa]))
+        vmax = max(vmax, abs(d.qvel[va]))
+    traj = np.array(traj)
+    frac = (start - traj[:, 1]) / (start - target)
+
+    def first(level):
+        hit = np.nonzero(frac >= level)[0]
+        return float(traj[hit[0], 0]) if len(hit) else float("nan")
+
+    return {"t63_ms": first(0.63) * 1000, "t90_ms": first(0.9) * 1000,
+            "peak_deg_s": math.degrees(vmax), "overshoot_pct": float((frac.max() - 1) * 100)}
+
+
+def joint_inertia(m, d, pose=STAND_POSE):
+    """Diagonal of the mass matrix per joint: link inertia seen by the joint and armature."""
+    mujoco.mj_resetData(m, d)
+    set_pose(m, d, pose)
+    mujoco.mj_forward(m, d)
+    full = np.zeros((m.nv, m.nv))
+    mujoco.mj_fullM(m, full, d.qM) if hasattr(d, "qM") else mujoco.mj_fullM(m, d, full)
+    out = {}
+    for name in JOINT_NAMES:
+        v = m.jnt_dofadr[m.joint(name).id]
+        arm = float(m.dof_armature[v])
+        out[name] = {"link": float(full[v, v] - arm), "armature": arm}
+    return out

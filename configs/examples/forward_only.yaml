@@ -1,0 +1,7 @@
+# Example variant: forward walking only, a bit slower and gentler.
+#   python -m bittle_rl_controller.train --config configs/examples/forward_only.yaml --run-name fwd_only
+extends: ../bittle_walk.yaml
+description: "forward only, 0.03-0.15 m/s, curves"
+command:
+  vx_range: [0.03, 0.15]
+  vx_back_range: []
