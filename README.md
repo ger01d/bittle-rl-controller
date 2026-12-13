@@ -11,7 +11,7 @@ driven with a PS4 DualShock 4. A small neural network runs on Bittle's own BiBoa
 
 | On the robot (DualShock) | In the simulation (same policy) |
 |:---:|:---:|
-| <img src="docs/media/bittle-rl-controller.gif" alt="Bittle walking with the DualShock" width="400"> | <img src="docs/media/bittle-sim.gif" alt="The same policy in the MuJoCo simulation: 0.20 m/s forward, curves, backward" width="400"> |
+<img src="docs/media/bittle-rl-controller.gif" alt="Bittle walking with the DualShock" width="400"> <img src="docs/media/bittle-sim.gif" alt="The same policy in the MuJoCo simulation: 0.20 m/s forward, curves, backward" width="400">
 
 *Simulation: 0.20 m/s forward, curves left and right at 0.15 m/s, then backward 0.10 m/s straight and in a curve.*
 
