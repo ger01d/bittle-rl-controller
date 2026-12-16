@@ -1,4 +1,4 @@
-"""Body height in the firmware (policy_core.h with IK_DROP_MAX_CM, pad_map.h padToDrop) against the
+"""Body height in the firmware (policy_core.h with IK_DROP_MAX_CM, pad_map.h padTrigger) against the
 env, with the pretrained bittle_crawl policy."""
 import os
 import shutil
@@ -72,12 +72,12 @@ def test_ik_layer_matches_env(setup):
 
 def test_trigger_mapping(setup):
     _, _, exe, blob = setup
-    assert fm.gamepad_drop(0) == 0.0 and fm.gamepad_drop(40) == 0.0 and fm.gamepad_drop(1020) == 1.0
+    assert fm.gamepad_trigger(0) == 0.0 and fm.gamepad_trigger(40) == 0.0 and fm.gamepad_trigger(1020) == 1.0
     vals = list(range(-5, 1024, 7)) + [1023]
-    out = subprocess.run([exe, "drop", blob], input="\n".join(map(str, vals)) + "\n",
+    out = subprocess.run([exe, "trigger", blob], input="\n".join(map(str, vals)) + "\n",
                          capture_output=True, text=True, check=True).stdout
     got = np.array([float(v) for v in out.split()])
-    np.testing.assert_allclose(got, [fm.gamepad_drop(v) for v in vals], atol=1e-6)
+    np.testing.assert_allclose(got, [fm.gamepad_trigger(v) for v in vals], atol=1e-6)
     assert (np.diff(got) >= 0).all()
 
 

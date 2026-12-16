@@ -253,6 +253,7 @@ float rampFrom[8];
 // is connected, the command comes from the G line:
 //   `G <s> <vx> [kappa]`               constant
 //   `G <s> H <cm> <vx> [kappa]`        the same with the body <cm> lower (0 .. IK_DROP_MAX_CM)
+//   `G <s> U <cm> <vx> [kappa]`        the same with <cm> higher steps (0 .. IK_LIFT_MAX_CM)
 //   `G <s> S <v0> <v1> <n> <hold_s>`   speed staircase, n levels up and back down (straight)
 //   `G <s> K <vx> <kmax> <hold_s>`     curve course: kappa 0, +kmax/2, +kmax, 0, -kmax/2, -kmax, 0
 //   `G <s> P <hold_s> v1 k1 v2 k2 ...` program of up to 12 (v, kappa) segments; v may be negative
@@ -290,6 +291,19 @@ float rampFrom[8];
 #ifndef POLICY_CMD_VX_BACK_MAX_LOW
 #define POLICY_CMD_VX_BACK_MAX_LOW (-(CMD_VX_BACK_MIN))
 #endif
+// Higher steps (policies with IK_LIFT_MAX_CM): the applied lift ikState.lift follows liftRequested, only
+// at normal body height. Top speeds: the same scheme, *_LIFT values at full lift.
+#ifdef IK_LIFT_MAX_CM
+#define LIFT_MAX_CM IK_LIFT_MAX_CM
+#else
+#define LIFT_MAX_CM 0.0f
+#endif
+#ifndef POLICY_CMD_VX_MAX_LIFT
+#define POLICY_CMD_VX_MAX_LIFT CMD_VX_MAX
+#endif
+#ifndef POLICY_CMD_VX_BACK_MAX_LIFT
+#define POLICY_CMD_VX_BACK_MAX_LIFT (-(CMD_VX_BACK_MIN))
+#endif
 #define CMD_CURV_BACK 1           // 1: curves also backward; 0: kappa forced to 0 backward
 #define CMD_MAX_SEGMENTS 31
 #define STAND_RAMP_MS 500         // policy pose -> default stance when the command drops to ~0
@@ -301,6 +315,7 @@ float cmdNow[2] = {0, 0};          // command in the obs [vx m/s, yaw rate]
 float cmdRequested = -1.0f;        // last requested speed / curvature (for change messages)
 float cmdRequestedK = 0.0f;
 float dropRequested = 0.0f;        // requested body drop [cm]
+float liftRequested = 0.0f;        // requested higher steps [cm]
 bool gStanding = false;            // dead zone: stance hold, policy paused
 unsigned long gStandStart = 0;
 float standFrom[8];
@@ -347,7 +362,7 @@ const char *checkTrajFile(const char *path, uint16_t *nFrames, char *name) {
   return nullptr;
 }
 
-// "G <s> [vx]" or "G <s> H <cm> <vx> [kappa]" or "G <s> S <v0> <v1> <n> <hold_s>" or "G <s> T". Returns an error text or nullptr.
+// "G <s> [vx]" or "G <s> H|U <cm> <vx> [kappa]" or "G <s> S <v0> <v1> <n> <hold_s>" or "G <s> T". Returns an error text or nullptr.
 const char *parseCommandProfile(const String &args) {
   char buf[200];
   args.toCharArray(buf, sizeof(buf));
@@ -355,6 +370,7 @@ const char *parseCommandProfile(const String &args) {
   for (char *t = strtok(buf, " \t\r"); t && nt < 32; t = strtok(nullptr, " \t\r")) tok[nt++] = t;
   cmdNSeg = 1; cmdHoldMs = 0; cmdSegV[0] = CMD_DEFAULT; cmdSegK[0] = 0;
   dropRequested = 0.0f;
+  liftRequested = 0.0f;
   for (int k = 0; k < CMD_MAX_SEGMENTS; k++) cmdSegK[k] = 0;
   trajMode = false;
   if (nt <= 1) return nullptr;
@@ -401,6 +417,15 @@ const char *parseCommandProfile(const String &args) {
     float cm = atof(tok[2]);
     if (cm < 0.0f || cm > DROP_MAX_CM) return "low walk: height outside this policy's range";
     dropRequested = cm;
+    cmdSegV[0] = atof(tok[3]);
+    if (nt == 5) cmdSegK[0] = atof(tok[4]);
+    return nullptr;
+  }
+  if ((tok[1][0] == 'U' || tok[1][0] == 'u') && tok[1][1] == 0) {
+    if (nt < 4 || nt > 5) return "high steps need: G <s> U <cm> <vx> [kappa]";
+    float cm = atof(tok[2]);
+    if (cm < 0.0f || cm > LIFT_MAX_CM) return "high steps: lift outside this policy's range";
+    liftRequested = cm;
     cmdSegV[0] = atof(tok[3]);
     if (nt == 5) cmdSegK[0] = atof(tok[4]);
     return nullptr;
@@ -463,13 +488,15 @@ void policyInference(const float obs[POLICY_OBS_SIZE], float action[PC_ACT]) {
 #endif
 }
 
-// Top speeds at the applied body height [m/s, both > 0].
-float speedAtHeight(float vNormal, float vLow) {
-  if (DROP_MAX_CM <= 0.0f) return vNormal;
-  return vNormal + (vLow - vNormal) * ikState.drop / DROP_MAX_CM;
+// Top speeds at the applied body height and lift [m/s, all > 0].
+float topSpeed(float vNormal, float vLow, float vLift) {
+  float v = vNormal;
+  if (DROP_MAX_CM > 0.0f) v = fminf(v, vNormal + (vLow - vNormal) * ikState.drop / DROP_MAX_CM);
+  if (LIFT_MAX_CM > 0.0f) v = fminf(v, vNormal + (vLift - vNormal) * ikState.lift / LIFT_MAX_CM);
+  return v;
 }
-float vxFwdMax() { return speedAtHeight(CMD_VX_MAX, POLICY_CMD_VX_MAX_LOW); }
-float vxBackMax() { return speedAtHeight(-(CMD_VX_BACK_MIN), POLICY_CMD_VX_BACK_MAX_LOW); }
+float vxFwdMax() { return topSpeed(CMD_VX_MAX, POLICY_CMD_VX_MAX_LOW, POLICY_CMD_VX_MAX_LIFT); }
+float vxBackMax() { return topSpeed(-(CMD_VX_BACK_MIN), POLICY_CMD_VX_BACK_MAX_LOW, POLICY_CMD_VX_BACK_MAX_LIFT); }
 
 // Stance at the applied body height [deg]; the default stance without a drop.
 void stanceDeg(float deg[8]) {
@@ -477,10 +504,10 @@ void stanceDeg(float deg[8]) {
   else for (int i = 0; i < 8; i++) deg[i] = DEFAULT_ANGLES_DEG[i];
 }
 
-// Episode start state of the policy (sim reset): standing still at the given body height.
-void resetPolicyState(float drop) {
+// Episode start state of the policy (sim reset): standing still at the given body height and lift.
+void resetPolicyState(float drop, float lift) {
   float deg[8];
-  ikReset(ikState, pol, drop);
+  ikReset(ikState, pol, drop, lift);
   stanceDeg(deg);
   simActuator.reset(deg);
   for (int i = 0; i < PC_ACT; i++) {
@@ -1588,7 +1615,7 @@ void loop() {
         if (now - gPhaseStart >= G_HOLD_MS) {
           // Same start state as a sim episode: default pose, zero actions, heading = 0.
           captureYawRef();
-          resetPolicyState(0.0f);
+          resetPolicyState(0.0f, 0.0f);
           gPhase = G_RUN;
           gPhaseStart = now;
           gStanding = false;
@@ -1614,6 +1641,7 @@ void loop() {
       int seg = requestedSegment(now - gPhaseStart);
       float vReq = cmdSegV[seg], kReq = cmdSegK[seg];
       if (DROP_MAX_CM > 0.0f) ikDropStep(ikState, dropRequested, DROP_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
+      if (LIFT_MAX_CM > 0.0f) ikLiftStep(ikState, liftRequested, LIFT_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
       if (vReq != cmdRequested || kReq != cmdRequestedK) {
         cmdRequested = vReq; cmdRequestedK = kReq;
         activeSerial->printf("CMD %.4f m/s kappa %+.2f 1/m (t %.1f s)\n", vReq, kReq, (now - gPhaseStart) / 1000.0f);
@@ -1639,7 +1667,7 @@ void loop() {
         // becomes the new reference (like psi_ref = 0 at an episode start).
         gStanding = false;
         captureYawRef();
-        resetPolicyState(ikState.drop);
+        resetPolicyState(ikState.drop, ikState.lift);
         activeSerial->println("WALK");
       }
       if (vReq > 0) cmdNow[0] = vReq < CMD_VX_MIN ? CMD_VX_MIN : (vReq > vxFwdMax() ? vxFwdMax() : vReq);

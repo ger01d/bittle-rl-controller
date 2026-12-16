@@ -2,7 +2,7 @@
 
     python -m bittle_rl_controller.export --run runs/my_walk [--ckpt N]
         [--header firmware/bittle_rl_dualshock/policy_weights.h] [--cmd-vx-back-max 0.10]
-        [--cmd-vx-low FWD BACK]
+        [--cmd-vx-low FWD BACK] [--cmd-vx-lift FWD BACK]
 
 Writes
     <run>/export/policy.bin   binary for the upload to the developer firmware (`U` command, LittleFS)
@@ -43,7 +43,7 @@ MAGIC, VERSION = b"BRLP", 2
 NAME_LEN = 32
 FIRMWARE_BLOB_MAX = 69632      # POLICY_BLOB_MAX in bittle_rl_dev.ino
 TEST_STEPS = (0, 50, 125, 249)
-FIRMWARE_OBS_SIZES = (39, 40)  # 40: with the body height (command.drop_max_cm > 0)
+FIRMWARE_OBS_SIZES = (39, 40, 41)  # 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm)
 
 
 @dataclasses.dataclass
@@ -136,7 +136,9 @@ def build_pack(run_dir, ckpt=None):
     drop_max = float(c.get("drop_max_cm", 0.0))
     n_seg = len(prog[1:]) // 2
     drops = [(0.0, 1.0, 0.5)[i % 3] * drop_max for i in range(n_seg)] if drop_max > 0 else None
-    sched = evaluate.program_schedule(prog[0], *prog[1:], drops=drops)
+    lift_max = float(c.get("lift_max_cm", 0.0))     # in the segments at normal height (0, 3, 6): 0, full, half
+    lifts = [(0.0, 1.0, 0.5)[(i // 3) % 3] * (i % 3 == 0) * lift_max for i in range(n_seg)] if lift_max > 0 else None
+    sched = evaluate.program_schedule(prog[0], *prog[1:], drops=drops, lifts=lifts)
     r = evaluate.rollout(cfg, params_path, xml, cmd_schedule=sched)
     mids = [int((e[0] + prog[0] / 2) / 0.02) for e in sched]
     idx = sorted({t for t in (*TEST_STEPS, *mids) if t < len(r["obs"])})
@@ -144,7 +146,7 @@ def build_pack(run_dir, ckpt=None):
           "phase_shift_rate_s": float(mdl["ik_phase_shift_rate_s"]),
           "cmd_vx_max": float(c["vx_range"][1]),
           # backward top speed [m/s, > 0]: -min(vx_back_range); 0.05 (the firmware default) if none
-          "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05])), "drop_max_cm": drop_max}
+          "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05])), "drop_max_cm": drop_max, "lift_max_cm": lift_max}
     step = f"@{ckpt}" if ckpt else ""
     name = f"{cfg.get('run_name', os.path.basename(run_dir.rstrip('/')))}{step}"[:NAME_LEN - 1]
     pack = PolicyPack(name=name, layers=layers, cfg=firmware_constants(xml, *model_pose_range(cfg)),
@@ -223,6 +225,10 @@ def write_header(pack: PolicyPack, path, source=""):
             f"#define IK_DROP_MAX_CM {_cf(pack.ik['drop_max_cm'])}   // body height command (L2): lowest position [cm]",
             f"#define POLICY_CMD_VX_MAX_LOW {pack.ik.get('cmd_vx_low', pack.ik['cmd_vx_max']):.3f}   // top speeds there [m/s]",
             f"#define POLICY_CMD_VX_BACK_MAX_LOW {pack.ik.get('cmd_vx_back_low', pack.ik['cmd_vx_back_max']):.3f}"]),
+        *([] if not pack.ik.get("lift_max_cm") else [
+            f"#define IK_LIFT_MAX_CM {_cf(pack.ik['lift_max_cm'])}   // higher steps (R2): highest lift [cm]",
+            f"#define POLICY_CMD_VX_MAX_LIFT {pack.ik.get('cmd_vx_lift', pack.ik['cmd_vx_max']):.3f}   // top speeds there [m/s]",
+            f"#define POLICY_CMD_VX_BACK_MAX_LIFT {pack.ik.get('cmd_vx_back_lift', pack.ik['cmd_vx_back_max']):.3f}"]),
         "",
         "// ---- firmware observation / actuator model constants (from the trained run) ----",
         _c_array("float", "POL_DEFAULT_ANGLES_DEG", c["default_angles_deg"]),
@@ -302,6 +308,8 @@ def main(argv=None):
     p.add_argument("--cmd-vx-low", type=float, nargs=2, metavar=("FWD", "BACK"),
                    help="top speeds [m/s, > 0] with the body at its lowest (policies with a body height "
                         "command); in between the firmware interpolates")
+    p.add_argument("--cmd-vx-lift", type=float, nargs=2, metavar=("FWD", "BACK"),
+                   help="top speeds [m/s, > 0] with the highest steps (policies with a lift command)")
     args = p.parse_args(argv)
 
     from . import firmware_model as fm
@@ -313,13 +321,15 @@ def main(argv=None):
             raise SystemExit(f"--cmd-vx-back-max {args.cmd_vx_back_max}: must be within 0.03 .. trained {trained}")
         pack.ik["cmd_vx_back_max"] = float(args.cmd_vx_back_max)
         print(f"backward top speed capped: {args.cmd_vx_back_max:.3f} m/s (trained {trained:.3f})")
-    if args.cmd_vx_low is not None:
-        if not pack.ik["drop_max_cm"]:
-            raise SystemExit("--cmd-vx-low: this policy has no body height command")
-        for v, top in zip(args.cmd_vx_low, (pack.ik["cmd_vx_max"], pack.ik["cmd_vx_back_max"])):
+    for key, what, vals in (("low", "drop_max_cm", args.cmd_vx_low), ("lift", "lift_max_cm", args.cmd_vx_lift)):
+        if vals is None:
+            continue
+        if not pack.ik[what]:
+            raise SystemExit(f"--cmd-vx-{key}: this policy was trained without command.{what}")
+        for v, top in zip(vals, (pack.ik["cmd_vx_max"], pack.ik["cmd_vx_back_max"])):
             if not 0.03 <= v <= top + 1e-9:
-                raise SystemExit(f"--cmd-vx-low {v}: must be within 0.03 .. {top}")
-        pack.ik["cmd_vx_low"], pack.ik["cmd_vx_back_low"] = args.cmd_vx_low
+                raise SystemExit(f"--cmd-vx-{key} {v}: must be within 0.03 .. {top}")
+        pack.ik[f"cmd_vx_{key}"], pack.ik[f"cmd_vx_back_{key}"] = vals
     if pack.obs_size not in FIRMWARE_OBS_SIZES:
         raise SystemExit(f"policy obs size {pack.obs_size}: the firmware takes {FIRMWARE_OBS_SIZES}")
     out_dir = os.path.join(args.run, "export")

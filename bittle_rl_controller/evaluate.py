@@ -3,6 +3,7 @@
     python -m bittle_rl_controller.evaluate --run pretrained/bittle_walk --video walk.mp4
     python -m bittle_rl_controller.evaluate --run runs/my_walk [--ckpt N] [--viewer]
         [--cmd 0.15 [--curv 2.5] | --program HOLD v1 k1 v2 k2 ...] [--drop 2 | --drop 0 1 2 ...]
+        [--lift 2 | --lift 0 1 2 ...]
         [--video-size 1280x720] [--side]
 
 Default command program (4 s each): 0.10, 0.20 straight, 0.15 curve left / right, back 0.05,
@@ -34,17 +35,20 @@ def load_run(run_dir, ckpt=None):
     return cfg, params_path, xml
 
 
-def program_schedule(hold_s, *pairs, drops=None):
-    """Command program [(k * hold_s, v_k, kappa_k[, drop_k])] (the developer firmware's `G <s> P hold v k ...`)."""
+def program_schedule(hold_s, *pairs, drops=None, lifts=None):
+    """Command program [(k * hold_s, v_k, kappa_k[, drop_k[, lift_k]])] (the developer firmware's `G <s> P hold v k ...`)."""
     if len(pairs) % 2:
         raise ValueError("program needs v/kappa pairs")
     sched = [(i * hold_s, float(pairs[2 * i]), float(pairs[2 * i + 1])) for i in range(len(pairs) // 2)]
-    if drops is None:
+    if drops is None and lifts is None:
         return sched
-    drops = [float(d) for d in np.atleast_1d(drops)]
-    if len(drops) not in (1, len(sched)):
-        raise ValueError(f"drops: 1 or {len(sched)} values, got {len(drops)}")
-    return [(*e, drops[i % len(drops)]) for i, e in enumerate(sched)]
+    columns = [drops if drops is not None else 0.0] + ([lifts] if lifts is not None else [])
+    for name, col in zip(("drops", "lifts"), columns):
+        col = [float(d) for d in np.atleast_1d(col)]
+        if len(col) not in (1, len(sched)):
+            raise ValueError(f"{name}: 1 or {len(sched)} values, got {len(col)}")
+        sched = [(*e, col[i % len(col)]) for i, e in enumerate(sched)]
+    return sched
 
 
 def _curv_label(v, w):
@@ -82,11 +86,13 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
         obs_in = state.obs["state"]          # what the policy saw for this action
         cmd_in = state.info["cmd"]           # [speed, yaw rate] in that obs
         drop_in = state.info.get("drop", cmd_in[0] * 0.0)   # applied body drop [cm] in that obs
+        lift_in = state.info.get("lift", cmd_in[0] * 0.0)   # applied lift [cm] in that obs
         action, _ = inference_fn(state.obs, key)
         state = env.step(state, action)
         ps = state.pipeline_state
         out = (ps.q, ps.qd, ps.xpos[env._body_id], ps.xquat[env._body_id], ps.site_xpos[env._paw_site_ids],
-               state.reward, obs_in, state.info["joint_norm"], cmd_in, state.info["ik_params"], action, drop_in)
+               state.reward, obs_in, state.info["joint_norm"], cmd_in, state.info["ik_params"], action, drop_in,
+               lift_in)
         return (state, rng), out
 
     @jax.jit
@@ -99,7 +105,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
     t0 = time.time()
     first, traj = jax.device_get(run(jax.random.PRNGKey(seed)))
     print(f"Rollout ({length} steps, JIT included): {time.time() - t0:.1f} s")
-    q, qd, body_pos, body_quat, paw_pos, reward, obs, act, cmd2, ik_params, act_raw, drop = traj
+    q, qd, body_pos, body_quat, paw_pos, reward, obs, act, cmd2, ik_params, act_raw, drop, lift = traj
     return {
         "env": env,
         "q": np.concatenate([first[0][None], q]),
@@ -116,6 +122,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
         "ik_params": ik_params,  # (T, 9) applied gait parameters
         "act_raw": act_raw,    # (T, 13) deterministic policy output
         "drop": drop,          # (T,) applied body drop [cm]
+        "lift": lift,          # (T,) applied lift of the swing [cm]
     }
 
 
@@ -147,6 +154,15 @@ def gait_report(r):
     return rep
 
 
+def paw_clearance(paw_z, window=85):
+    """How far the paws leave the floor [mm], (front, rear): highest point per window (longer than a gait
+    cycle) above the paw's own height on the floor, median over windows and legs. paw_z: (T, 4) [m]."""
+    floor = np.percentile(paw_z, 10, axis=0)
+    starts = range(0, max(1, len(paw_z) - window + 1), 15)
+    top = np.array([paw_z[t:t + window].max(0) - floor for t in starts]) * 1000
+    return float(np.median(top[:, :2])), float(np.median(top[:, 2:]))
+
+
 def segment_report(r, settle_s=1.0):
     """Achieved speed and yaw rate per command segment (from settle_s after each switch)."""
     sched = r.get("cmd_schedule")
@@ -159,7 +175,8 @@ def segment_report(r, settle_s=1.0):
     n_steps = len(r["cmd"])
     rows = []
     z = r["body_pos"][:, 2]
-    for k, (t0, v_cmd, kappa, *drop) in enumerate(sched):
+    for k, (t0, v_cmd, kappa, *extra) in enumerate(sched):
+        drop, lift = (*extra, 0.0, 0.0)[:2]
         t1 = sched[k + 1][0] if k + 1 < len(sched) else n_steps * dt
         i0, i1 = int(round((t0 + settle_s) / dt)), min(int(round(t1 / dt)), n_steps)
         if i1 - i0 < 10:
@@ -173,7 +190,9 @@ def segment_report(r, settle_s=1.0):
             v = float(np.sign(v_cmd) * np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))
                       / ((len(pts) - 1) * 10 * dt))
         w = float((yaw[min(i1, len(yaw) - 1)] - yaw[i0]) / T)
-        rows.append({"drop": drop[0] if drop else 0.0, "belly_mm": float(z[i0:i1].mean() * 1000) - BELLY_BELOW_BODY_MM,
+        clear = paw_clearance(r["paw_pos"][i0:i1, :, 2])
+        rows.append({"drop": drop, "lift": lift, "clearance_front_mm": clear[0], "clearance_rear_mm": clear[1],
+                     "belly_mm": float(z[i0:i1].mean() * 1000) - BELLY_BELOW_BODY_MM,
                      "t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / v_cmd,     # + = faster than commanded (also backward)
                      "kappa": kappa, "yaw_cmd": kappa * v_cmd, "yaw": w,
                      "radius": float(v / w) if abs(w) > 1e-4 and abs(v) > 0.005 else float("inf")})
@@ -189,13 +208,15 @@ def print_report(rep, rows):
     print("  paw sliding while in contact LF/RF/LB/RB " + "/".join(f"{x:.1f}" for x in rep["drag_cm_s"]) + " cm/s")
     if rows:
         print(f"\nCommand tracking (from 1 s after each switch):")
-        print("    t [s]       cmd [m/s]   v [m/s]   error   yaw cmd/act [deg/s]   radius cmd/act [m]   drop [cm]  belly [mm]")
+        print("    t [s]       cmd [m/s]   v [m/s]   error   yaw cmd/act [deg/s]   radius cmd/act [m]   drop [cm]  belly [mm]"
+              "   lift [cm]  paw clearance front/rear [mm]")
         for s in rows:
             rc = f"{1 / abs(s['kappa']):.2f}" if s["kappa"] else " inf"
             ra = f"{abs(s['radius']):.2f}" if np.isfinite(s["radius"]) and abs(s["radius"]) < 50 else " inf"
             print(f"  {s['t0']:5.1f}-{s['t1']:5.1f}  {s['cmd']:+.4f}    {s['v']:+.4f}   {s['err_pct']:+5.0f} %"
                   f"   {np.degrees(s['yaw_cmd']):+6.1f} / {np.degrees(s['yaw']):+6.1f}        {rc} / {ra}"
-                  f"       {s['drop']:4.1f}      {s['belly_mm']:5.1f}")
+                  f"       {s['drop']:4.1f}      {s['belly_mm']:5.1f}       {s['lift']:4.1f}"
+                  f"       {s['clearance_front_mm']:4.0f} / {s['clearance_rear_mm']:4.0f}")
 
 
 def path_plot(r, out_path, size=640):
@@ -314,19 +335,22 @@ def main(argv=None):
                         help="HOLD [s] then v/kappa pairs (default: " + " ".join(str(v) for v in PROGRAM_DEFAULT) + ")")
     parser.add_argument("--drop", type=float, nargs="+", metavar="CM",
                         help="body height, cm below the walking stance: one value or one per program segment")
+    parser.add_argument("--lift", type=float, nargs="+", metavar="CM",
+                        help="higher steps, cm above the normal swing: one value or one per program segment")
     parser.add_argument("--side", action="store_true", help="video from the side instead of from above")
     args = parser.parse_args(argv)
 
     cfg, params_path, xml = load_run(args.run, args.ckpt)
     print(f"Evaluating {params_path}")
     if args.cmd is not None:
-        sched = [(0.0, args.cmd, args.curv, *(args.drop or [])[:1])]
+        sched = [(0.0, args.cmd, args.curv, (args.drop or [0.0])[0], (args.lift or [0.0])[0])]
     else:
         pr = args.program or PROGRAM_DEFAULT
         if len(pr) < 3 or len(pr[1:]) % 2:
             parser.error("--program takes HOLD then v/kappa pairs")
-        sched = program_schedule(pr[0], *pr[1:], drops=args.drop)
-    print("Command schedule: " + ", ".join(f"{t:.0f}s {v:+.3f} k{k:+.2f}" + "".join(f" drop {x:.1f}" for x in d)
+        sched = program_schedule(pr[0], *pr[1:], drops=args.drop, lifts=args.lift)
+    print("Command schedule: " + ", ".join(f"{t:.0f}s {v:+.3f} k{k:+.2f}"
+                                           + "".join(f" {n} {x:.1f}" for n, x in zip(("drop", "lift"), d) if x)
                                            for t, v, k, *d in sched))
     r = rollout(cfg, params_path, xml, seed=args.seed, cmd_schedule=sched,
                 length=int(round(10.0 / 0.02)) if args.cmd is not None else None)
@@ -347,6 +371,8 @@ def main(argv=None):
             f"t {i * dt:4.1f}s  v {c:+.3f} m/s  {_curv_label(c, wy)}" for i, (c, wy) in enumerate(zip(r["cmd"], r["cmd_yaw"]))]
         if r["env"]._drop_on:
             caps = [f"{c}  body -{d:.1f} cm" for c, d in zip(caps, [r["drop"][0], *r["drop"]])]
+        if r["env"]._lift_on:
+            caps = [f"{c}  step +{d:.1f} cm" for c, d in zip(caps, [r["lift"][0], *r["lift"]])]
         render_video(xml, r["q"], dt, args.video, width=w, height=h, captions=caps, side=args.side)
         path_plot(r, os.path.splitext(args.video)[0] + "_path.png")
     if args.viewer:

@@ -420,7 +420,8 @@ def command_args(args):
         return ""
     curv = getattr(args, "curv", 0.0) or 0.0
     drop = getattr(args, "drop", 0.0) or 0.0
-    return (f" H {drop:.2f}" if drop else "") + f" {cmd:.4f}" + (f" {curv:.3f}" if curv else "")
+    lift = getattr(args, "lift", 0.0) or 0.0
+    return (f" H {drop:.2f}" if drop else f" U {lift:.2f}" if lift else "") + f" {cmd:.4f}" + (f" {curv:.3f}" if curv else "")
 
 
 def cmd_run(robot, args):
@@ -531,6 +532,8 @@ def main():
                      help="with --cmd: curvature [1/m], + = left (curve policies only)")
     run.add_argument("--drop", type=float, default=0.0, metavar="CM",
                      help="with --cmd: body this much lower [cm] (policies with a body height command)")
+    run.add_argument("--lift", type=float, default=0.0, metavar="CM",
+                     help="with --cmd: higher steps by this much [cm] (policies with a lift command; not with --drop)")
     run.add_argument("--curve", type=float, nargs=3, metavar=("V", "KMAX", "HOLD"),
                      help="curve course at speed V: kappa 0, +K/2, +K, 0, -K/2, -K, 0, HOLD s each")
     run.add_argument("--program", type=float, nargs="+", metavar="HOLD_V_K",
@@ -539,6 +542,8 @@ def main():
     run.add_argument("--out", help="explicit CSV path")
     run.add_argument("--stop-file", help="stop as soon as this file exists (interactive runs)")
     args = p.parse_args()
+    if args.cmd == "run" and args.drop and args.lift:
+        p.error("--drop and --lift: the paws only lift higher at normal height")
     if args.cmd == "run" and args.seconds is None:
         if args.program and (len(args.program) < 3 or len(args.program[1:]) % 2 or len(args.program[1:]) > 24):
             p.error("--program takes HOLD then 1..12 v/kappa pairs")

@@ -21,7 +21,12 @@
 #ifndef IK_PHASE_SHIFT_ON
 #error "IK_GAIT_FAMILY needs IK_PHASE_SHIFT_ON"
 #endif
-#ifdef IK_DROP_MAX_CM
+#if defined(IK_LIFT_MAX_CM) && !defined(IK_DROP_MAX_CM)
+#error "IK_LIFT_MAX_CM needs IK_DROP_MAX_CM"
+#endif
+#if defined(IK_LIFT_MAX_CM)
+#define PC_OBS 41                 // + body height at [37], higher steps (applied lift / IK_LIFT_MAX_CM) at [38], command [39:41]
+#elif defined(IK_DROP_MAX_CM)
 #define PC_OBS 40                 // + body height (applied drop / IK_DROP_MAX_CM) at [37], command [38:40]
 #else
 #define PC_OBS 39
@@ -79,7 +84,7 @@ inline const char *parsePolicyBlob(const uint8_t *blob, size_t len, PolicyCfg &o
   auto f32 = [&]() { float v; memcpy(&v, blob + off, 4); off += 4; return v; };
   int version = u16(), nObs = u16(), nAct = u16(), nLayers = u16();
   if (version != 2) return "unsupported format version (firmware reads v2)";
-  if (nObs != PC_OBS) return "obs size differs from firmware (with / without body height: flash a matching policy header once)";
+  if (nObs != PC_OBS) return "obs size differs from firmware (body height / higher steps: flash a matching policy header once)";
   if (nAct != PC_NOUT) return "act size differs from firmware";
   if (nLayers < 1 || nLayers > POLICY_MAX_LAYERS) return "bad layer count";
   out.nLayers = nLayers;
@@ -301,6 +306,9 @@ static const float IK_PI = 3.14159265358979f;
 // Lowered body (command.drop_max_cm, L2 trigger), per cm of drop: paws forward front / rear, flatter
 // rear swing; the applied drop moves through its full range in IK_DROP_RATE_S (ik_gait_gen DROP_*).
 static const float IK_DROP_SHIFT_F = 1.0f, IK_DROP_SHIFT_R = 0.25f, IK_DROP_H_REAR = 0.25f, IK_DROP_RATE_S = 0.3f;
+// Higher steps (command.lift_max_cm, R2 trigger), per cm of lift: extra swing height front / rear, cap of
+// the rear swing [cm]; full range in IK_LIFT_RATE_S (ik_gait_gen LIFT_*).
+static const float IK_LIFT_F = 1.0f, IK_LIFT_R = 0.75f, IK_LIFT_H_REAR_MAX = 3.0f, IK_LIFT_RATE_S = 0.3f;
 
 struct IkState {
   float params[IK_NPAR];   // applied gait parameters: L LF RF LB RB [cm], H front, H rear [cm], T [s]
@@ -308,6 +316,7 @@ struct IkState {
   float dir;               // walking direction -1..+1 (footfall order)
   float cx[4], ch[4];      // stance centre per leg (paw x, height relative to the joint) [cm]
   float drop;              // applied body drop below the default stance [cm] (0 without IK_DROP_MAX_CM)
+  float lift;              // applied lift of the swinging paws [cm] (0 without IK_LIFT_MAX_CM)
   float dphi[4];           // applied per-leg phase shifts [cycles] (ik_phase_shift; 0 otherwise)
 };
 
@@ -316,9 +325,10 @@ inline void ikFk(float q1, float q2, float &x, float &z) {
   z = -(IK_UPPER * sinf(q1) + IK_LOWER * sinf(q1 + q2));
 }
 // Episode start (env reset): standing params (L = 0, H = 0, T = mid), phase 0, forward order.
-// drop: start standing this much lower [cm].
-inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f) {
+// drop: start standing this much lower [cm]; lift: start with this much higher steps [cm].
+inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f, float lift = 0.0f) {
   s.drop = drop;
+  s.lift = lift;
   for (int i = 0; i < 4; i++) s.params[i] = 0.0f;
   s.params[4] = 0.0f; s.params[5] = 0.0f; s.params[6] = 0.5f * (1.0f + 2.5f);   // T_MIN, T_MAX: 1.75 s
 #ifdef IK_GAIT_FAMILY
@@ -395,6 +405,19 @@ inline void ikDropStep(IkState &s, float target, float dropMax, float dt) {
   float step = dropMax * dt / IK_DROP_RATE_S, d = target - s.drop;
   s.drop += d > step ? step : (d < -step ? -step : d);
 }
+// The applied lift follows the trigger, rate-limited (ik_gait_gen.lift_step). Crawling has priority:
+// while the body is lowered at all, the paws go back to the normal swing. Call after ikDropStep.
+inline void ikLiftStep(IkState &s, float target, float liftMax, float dt) {
+  target = target < 0 || s.drop > 0 ? 0 : (target > liftMax ? liftMax : target);
+  float step = liftMax * dt / IK_LIFT_RATE_S, d = target - s.lift;
+  s.lift += d > step ? step : (d < -step ? -step : d);
+}
+// Swing height of leg k [cm] (ik_gait_gen.swing_heights).
+inline float ikSwingHeight(const IkState &s, int k) {
+  if (k < 2) return s.params[4] + IK_LIFT_F * s.lift;
+  float h = s.params[5] + IK_LIFT_R * s.lift;
+  return h > IK_LIFT_H_REAR_MAX ? IK_LIFT_H_REAR_MAX : h;
+}
 // One control step (env.step, action_space "ik"): policy outputs a (tanh, 7 [+ 4 phase shifts if
 // dphiMax > 0]) + command the policy saw -> rate-limited params -> phase / direction [-> shifts]
 // -> foot path -> IK. Output: joint-space action (target - default) / range, unclipped
@@ -459,7 +482,7 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
 #else
     ikGaitPath(s.phase + off[k], lon, ver);
 #endif
-    float H = k < 2 ? s.params[4] : s.params[5];
+    float H = ikSwingHeight(s, k);
     float cx, ch;
     ikCentre(s, k, cx, ch);
     float x = cx + s.params[k] * lon;
@@ -487,6 +510,9 @@ inline void buildObsCoreIk(const PolicyCfg &p, const float qMj[4], const float y
   if (dphiMax > 0) { for (int k = 0; k < 4; k++) obs[ph + 2 + k] = s.dphi[k] / dphiMax; c = ph + 6; }
 #ifdef IK_DROP_MAX_CM
   obs[c++] = s.drop / IK_DROP_MAX_CM;
+#endif
+#ifdef IK_LIFT_MAX_CM
+  obs[c++] = s.lift / IK_LIFT_MAX_CM;
 #endif
   obs[c] = cmd[0] / CMD_OBS_SCALE;
   obs[c + 1] = cmd[1] / YAW_OBS_SCALE;

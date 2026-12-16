@@ -35,10 +35,10 @@ def test_overrides_parse_json():
 def test_pretrained_config_is_the_baseline():
     cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_walk", "config.json")))
     ref = config.build(None, ["ppo.seed=1"])
-    for key, val in ref["command"].items():           # body height: added later, off in the baseline
-        if "drop" in key:
+    for key, val in ref["command"].items():           # body height, higher steps: added later, off in the baseline
+        if "drop" in key or "lift" in key:
             cfg["command"].setdefault(key, val)
-    assert ref["command"]["drop_max_cm"] == 0.0
+    assert ref["command"]["drop_max_cm"] == ref["command"]["lift_max_cm"] == 0.0
     for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
         assert cfg[key] == ref[key], key
 
@@ -46,5 +46,9 @@ def test_pretrained_config_is_the_baseline():
 def test_pretrained_crawl_config_matches_the_yaml():
     cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_crawl", "config.json")))
     ref = config.build(os.path.join(ROOT, "configs", "bittle_crawl.yaml"), ["ppo.seed=1"])
+    for key, val in ref["command"].items():           # higher steps: added later, off here
+        if "lift" in key:
+            cfg["command"].setdefault(key, val)
+    assert ref["command"]["lift_max_cm"] == 0.0
     for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
         assert cfg[key] == ref[key], key

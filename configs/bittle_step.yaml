@@ -1,0 +1,10 @@
+# bittle_crawl + higher steps: the R2 trigger raises the paws during the swing, at every speed and curve.
+# Works at normal height only: while the body is lowered (L2) the lift is 0.
+extends: bittle_crawl.yaml
+description: "bittle_step: bittle_crawl with higher steps, 0-2 cm (front) / 0-1.5 cm (rear)"
+command:
+  lift_max_cm: 2.0                # highest step [cm above the normal swing], front; rear 0.75x
+  p_drop_zero: 0.55               # share of normal height (the lift only works there)
+  p_lift_zero: 0.45               # share of normal steps -> about 25 % normal, 30 % lifted, 45 % lowered
+  p_lift_full: 0.2                # share of the highest steps (trigger fully pulled)
+  lift_resample_s: [1.0, 4.0]     # a new lift every 1-4 s, independent of speed, curve and height

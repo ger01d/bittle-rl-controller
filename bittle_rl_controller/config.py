@@ -55,6 +55,13 @@ DEFAULTS = {
         "p_drop_zero": 0.35,           # probability of normal height
         "p_drop_full": 0.2,            # probability of the lowest position; else U(0, drop_max_cm)
         "drop_resample_s": [1.0, 4.0],  # a new height every U(...) seconds, independent of the speed command
+        # Higher steps (R2 trigger): "lift" = paws this much higher during the swing (front; rear 0.75x).
+        # Only at normal height: 0 while the body is lowered. Needs drop_max_cm > 0; adds one more
+        # policy input (41). 0 = off.
+        "lift_max_cm": 0.0,            # highest step [cm above the normal swing height]
+        "p_lift_zero": 0.45,           # probability of normal steps
+        "p_lift_full": 0.2,            # probability of the highest steps; else U(0, lift_max_cm)
+        "lift_resample_s": [1.0, 4.0],  # a new lift every U(...) seconds, independent of speed and height
     },
     "model": {
         # Measured servo / robot model (P1S datasheet + fits of step / chirp tests on the robot)

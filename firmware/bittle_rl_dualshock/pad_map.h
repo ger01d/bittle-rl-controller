@@ -7,6 +7,7 @@
 //                     else linear up to +-PAD_CURV_MAX (left = +, as the policy's kappa)
 //   Backward + stick left: kappa > 0, omega = kappa * vx < 0 -- the tail swings left (car-like).
 // L2 trigger -> body height: 0 released (walking height) .. 1 fully pulled (lowest), linear.
+// R2 trigger -> higher steps: 0 released (normal swing) .. 1 fully pulled (highest), linear.
 // No smoothing: the policy was trained with step commands, and every filter adds latency.
 #pragma once
 #include <math.h>
@@ -27,7 +28,7 @@
 #define PAD_VX_BACK_MAX ((float)POLICY_CMD_VX_BACK_MAX)   // backward top speed from the policy header
 #endif
 #define PAD_CURV_MAX 2.5f         // full stick left/right [1/m] (radius 0.4 m)
-#define PAD_TRIGGER_FULL 1000.0f  // Bluepad32 brake() = L2, 0..1023 (a little before the end stop)
+#define PAD_TRIGGER_FULL 1000.0f  // Bluepad32 brake() = L2, throttle() = R2, 0..1023 (a little before the end stop)
 #define PAD_TRIGGER_DEADZONE 0.05f  // below: released
 
 inline float padRescale(float a, float dz) {     // |a| in [dz, 1] -> [0, 1], sign kept; 0 inside dz
@@ -50,8 +51,8 @@ inline void padToCommand(int32_t ax, int32_t ay, float &vx, float &kappa,
   kappa = -padRescale(x, PAD_CURV_DEADZONE) * PAD_CURV_MAX;
 }
 
-// brake: raw Bluepad32 L2 trigger -> 0 (released) .. 1 (fully pulled).
-inline float padToDrop(int32_t brake) {
-  if (brake < 0) brake = 0;
-  return padRescale(brake / PAD_TRIGGER_FULL, PAD_TRIGGER_DEADZONE);
+// raw Bluepad32 trigger -> 0 (released) .. 1 (fully pulled).
+inline float padTrigger(int32_t raw) {
+  if (raw < 0) raw = 0;
+  return padRescale(raw / PAD_TRIGGER_FULL, PAD_TRIGGER_DEADZONE);
 }

@@ -35,11 +35,14 @@ OBS_SIGN[[1, 3, 4, 31, 32, 38]] = -1.0                 # quat x, quat z, roll ra
 # with the body height (command.drop_max_cm > 0, 40 obs): drop at [37], unchanged by the mirror; cmd at [38:40]
 OBS_PERM_DROP = np.concatenate([OBS_PERM[:37], [37, 38, 39]])
 OBS_SIGN_DROP = np.insert(OBS_SIGN, 37, 1.0)
-_OBS_MAPS = {39: (OBS_PERM, OBS_SIGN), 40: (OBS_PERM_DROP, OBS_SIGN_DROP)}
+# with the higher steps (command.lift_max_cm > 0, 41 obs): lift at [38], unchanged too; cmd at [39:41]
+OBS_PERM_LIFT = np.concatenate([OBS_PERM_DROP[:38], [38, 39, 40]])
+OBS_SIGN_LIFT = np.insert(OBS_SIGN_DROP, 38, 1.0)
+_OBS_MAPS = {39: (OBS_PERM, OBS_SIGN), 40: (OBS_PERM_DROP, OBS_SIGN_DROP), 41: (OBS_PERM_LIFT, OBS_SIGN_LIFT)}
 
 
 def mirror_policy_obs(obs):
-    """Mirror image of a policy observation (..., 39) or (..., 40)."""
+    """Mirror image of a policy observation (..., 39 / 40 / 41)."""
     if obs.shape[-1] not in _OBS_MAPS:
         raise ValueError(f"no mirror map for policy obs size {obs.shape[-1]}")
     perm, sign = _OBS_MAPS[obs.shape[-1]]

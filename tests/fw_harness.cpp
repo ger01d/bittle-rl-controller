@@ -42,9 +42,9 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
-  if (strcmp(argv[1], "drop") == 0) {
-    long b;                                  // stdin: raw L2 values -> stdout 0..1
-    while (scanf("%ld", &b) == 1) printf("%.7f\n", padToDrop((int32_t)b));
+  if (strcmp(argv[1], "trigger") == 0) {
+    long b;                                  // stdin: raw L2 / R2 values -> stdout 0..1
+    while (scanf("%ld", &b) == 1) printf("%.7f\n", padTrigger((int32_t)b));
     return 0;
   }
   if (strcmp(argv[1], "yawlimit") == 0) {
@@ -95,6 +95,12 @@ int main(int argc, char **argv) {
     ikStanceDeg(ik, stance);
     sim.reset(stance);
 #endif
+#ifdef IK_LIFT_MAX_CM
+    // + "lift_0"; every step line ends with "drop target, lift target". The lift target may be the raw
+    // trigger value: the firmware has to apply the rate limit and the priority of the body height.
+    float liftTarget;
+    if (scanf("%f", &ik.lift) != 1) return 3;
+#endif
     while (true) {
       int n = scanf("%f %f", &cmdCur[0], &cmdCur[1]);
       for (int k = 0; k < PC_NOUT; k++) n += scanf("%f", &a[k]);
@@ -105,6 +111,9 @@ int main(int argc, char **argv) {
 #ifdef IK_DROP_MAX_CM
       if (scanf("%f", &dropTarget) != 1) break;
 #endif
+#ifdef IK_LIFT_MAX_CM
+      if (scanf("%f", &liftTarget) != 1) break;
+#endif
       ikStep(ik, pol, a, cmdCur, ff != 0, rateS, jact, dphiMax, dphiRate);
       float deg[PC_ACT];
       actionToTargets(pol, jact, deg);
@@ -114,6 +123,9 @@ int main(int argc, char **argv) {
       float obs[64], out[PC_NOUT];
 #ifdef IK_DROP_MAX_CM
       ikDropStep(ik, dropTarget, IK_DROP_MAX_CM, pol.dt * pol.nFrames);
+#endif
+#ifdef IK_LIFT_MAX_CM
+      ikLiftStep(ik, liftTarget, IK_LIFT_MAX_CM, pol.dt * pol.nFrames);
 #endif
       buildObsCoreIk(pol, q, yawRef, wb, jact, sim, ik, cmdNext, obs, dphiMax);
       mlpForward(pol, obs, out);

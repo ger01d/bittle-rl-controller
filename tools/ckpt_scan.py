@@ -3,7 +3,7 @@
 params are not always the best).
 
     python tools/ckpt_scan.py runs/my_walk_s0 [runs/my_walk_s1 ...] [--seconds 20] [--from 15]
-        [--cmds 0.03,0.10,0.20,0.10:2.5,-0.10:0]   (v, v:curvature or v:curvature:drop_cm, v < 0 backward)
+        [--cmds 0.03,0.10,0.20,0.10:2.5,-0.10:0]   (v[:curvature[:drop_cm[:lift_cm]]], v < 0 backward)
 
 One row per checkpoint and command (fixed for the whole rollout); 'err' = achieved vs commanded
 speed, '!' also when |err| > 30 %.
@@ -114,14 +114,13 @@ def main():
     p.add_argument("runs", nargs="+")
     p.add_argument("--seconds", type=float, default=20.0)
     p.add_argument("--from", dest="from_m", type=float, default=15.0, help="skip checkpoints below N million")
-    p.add_argument("--cmds", default=DEFAULT_CMDS, help="commands: v [m/s], v:curvature [1/m] or v:curvature:drop [cm]")
+    p.add_argument("--cmds", default=DEFAULT_CMDS, help="commands: v [m/s][:curvature [1/m][:drop [cm][:lift [cm]]]]")
     args = p.parse_args()
 
     def parse_levels(text):
         out = []
         for item in text.split(","):
-            v, k, d = (item.split(":") + ["0", "0"])[:3]
-            out.append((float(v), float(k), float(d)))
+            out.append(tuple(float(v) for v in (item.split(":") + ["0", "0", "0"])[:4]))
         return out
     nsteps = int(args.seconds / 0.02)
     for run in args.runs:
@@ -140,14 +139,14 @@ def main():
         make = ppo_networks.make_inference_fn(nets)
         runners = {lv: make_batch_rollout(e, make, nsteps) for lv, e in envs.items()}
         print(f"\n{run}  ({args.seconds:.0f} s rollouts, 2 starts each)")
-        print(f"{'ckpt':>5} {'reward':>7} {'cmd':>6} {'kappa':>5} {'drop':>4} {'v':>6} {'err%':>5} {'yaw cmd/act':>12} {'liftF':>5} {'lftLB':>5} {'lftRB':>5} {'roll':>5} {'<=1ft':>5} "
+        print(f"{'ckpt':>5} {'reward':>7} {'cmd':>6} {'kappa':>5} {'drop':>4} {'lift':>4} {'v':>6} {'err%':>5} {'yaw cmd/act':>12} {'liftF':>5} {'lftLB':>5} {'lftRB':>5} {'roll':>5} {'<=1ft':>5} "
               f"{'drgLB':>5} {'drgRB':>5} {'head':>6} {'side':>6} {'p90':>5}  {'shares LF RF LB RB':<20} ROM sh/el hip/knee")
         for c in ckpts:
             params = brax_model.load_params(os.path.join(run, f"params_{c}.pkl"))
             for lv in levels:
                 ms = [measures(r, dflt, rng) for r in runners[lv](params)]
                 m = {k: np.mean([mm[k] for mm in ms], axis=0) for k in ms[0]}
-                v_cmd, kap, drop = lv
+                v_cmd, kap, drop, lift = lv
                 v_act = (np.sign(v_cmd) * m["v_path"]) if kap else m["v"]   # curve: path speed, signed
                 if v_cmd is not None and v_cmd < 0 and not kap:   # backward: signed speed along x
                     v_act = m["v"]
@@ -160,7 +159,7 @@ def main():
                 rom = m["rom"]
                 cmd_s = "   -  " if v_cmd is None else f"{v_cmd:6.3f}"
                 err_s = "   - " if v_cmd is None else f"{err:+5.0f}"
-                print(f"{c / 1e6:4.0f}M {rewards.get(c, float('nan')):7.1f} {cmd_s} {kap:+5.1f} {drop:4.1f} {v_act:6.3f} {err_s} {yaw_s:>12} {m['liftF']:5.0f} {m['liftLB']:5.0f} {m['liftRB']:5.0f} "
+                print(f"{c / 1e6:4.0f}M {rewards.get(c, float('nan')):7.1f} {cmd_s} {kap:+5.1f} {drop:4.1f} {lift:4.1f} {v_act:6.3f} {err_s} {yaw_s:>12} {m['liftF']:5.0f} {m['liftLB']:5.0f} {m['liftRB']:5.0f} "
                       f"{m['roll']:5.1f} {m['one']:5.0f} {m['dragLB']:5.1f} {m['dragRB']:5.1f} {m['head']:+6.1f} {m['side']:+6.1f} {m['p90']:5.0f}  "
                       f"{' '.join(f'{s:.2f}' for s in m['shares']):<20} "
                       f"{(rom[0] + rom[2]) / 2:3.0f}/{(rom[1] + rom[3]) / 2:2.0f} {(rom[4] + rom[6]) / 2:3.0f}/{(rom[5] + rom[7]) / 2:2.0f}"

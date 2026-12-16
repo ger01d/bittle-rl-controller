@@ -20,6 +20,8 @@ Gait parameters (order of the policy's first 9 outputs):
 Body height: `drop` [cm] lowers the body below the default stance (lowered_stance): the stance
 height shrinks, the paws move forward and the rear swing gets flatter, which keeps the shoulders
 and hips inside their limits.
+Higher steps: `lift` [cm] raises the paws further during the swing (swing_heights), on top of the
+policy's own swing heights. It is 0 while the body is lowered (lift_step).
 The policy output is a correction around a feed-forward gait for the command
 (params_ff_residual); all parameters are rate-limited.
 
@@ -60,6 +62,11 @@ FF_H = (0.5, 2.0)           # the original swing heights front / rear [cm]
 DROP_SHIFT = (1.0, 0.25)    # paws forward, front / rear [cm/cm]
 DROP_H_REAR = 0.25          # rear swing height smaller by [cm/cm]
 DROP_RATE_S = 0.3           # time for the full drop range [s]
+
+# Higher steps, per cm of lift (scanned in the sim: 2.0 / 1.5 cm is the most that still walks steadily)
+LIFT_GAIN = (1.0, 0.75)     # extra swing height front / rear [cm/cm]
+LIFT_H_REAR_MAX = 3.0       # total rear swing height [cm]; above, the hips reach their 110 deg limit
+LIFT_RATE_S = 0.3           # time for the full lift range [s]
 
 
 def direction_target(params):
@@ -150,12 +157,28 @@ def drop_step(prev, target, drop_max, dt):
     return prev + jp.clip(target - prev, -step, step)
 
 
-def joint_deg(phase, params, centre_x, centre_h, offsets):
-    """Global phase (cycles), the 9 gait parameters, leg offsets -> 8 joint angles [deg], env order."""
+def lift_step(prev, target, lift_max, drop, dt):
+    """The applied lift follows its target, full range in LIFT_RATE_S. Crawling has priority: while the
+    body is lowered at all (drop > 0) the target is 0."""
+    step = lift_max * dt / LIFT_RATE_S
+    return prev + jp.clip(jp.where(drop > 0.0, 0.0, target) - prev, -step, step)
+
+
+def swing_heights(params, lift=None):
+    """Swing height per leg (LF RF LB RB) [cm]: the gait parameters plus the lift."""
+    front, rear = params[4], params[5]
+    if lift is not None:
+        front = front + LIFT_GAIN[0] * lift
+        rear = jp.minimum(rear + LIFT_GAIN[1] * lift, LIFT_H_REAR_MAX)
+    return jp.stack([front, front, rear, rear])
+
+
+def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None):
+    """Global phase (cycles), the 9 gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order."""
     p = phase + jp.asarray(offsets)
     lon, ver = gait_path(p, params[7])
     L = params[0:4]
-    H = jp.stack([params[4], params[4], params[5], params[5]])
+    H = swing_heights(params, lift)
     x = centre_x + L * lon
     h = centre_h - H * ver
     q1, q2 = ik_2link(x, -h)
