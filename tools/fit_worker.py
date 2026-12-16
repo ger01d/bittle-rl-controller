@@ -21,6 +21,17 @@ TAP_HZ, TAP_ZETA, FRONT_CALM_MS = 6.0, 0.08, 150.0      # measured 2026-12-16: 5
 _sims = {}
 
 
+def gear_play(text):
+    """Model text with a free joint behind every servo joint (play of the gears); the range is set later."""
+    for name in physics.JOINT_NAMES:
+        cls = "servo_upper_joint" if "upper" in name else "servo_lower_joint"
+        joint = f'<joint class="{cls}" name="{name}"/>'
+        assert text.count(joint) == 1, name
+        text = text.replace(joint, joint + f'<joint class="{cls}" name="gear_{name}" range="-1 1" armature="0.00002" '
+                                           f'damping="0.0002" frictionloss="0" solreflimit="0.008 1"/>')
+    return text
+
+
 class BlobSimulator(F.Simulator):
     """F.Simulator from an exported policy instead of a run directory."""
 
@@ -35,14 +46,20 @@ class BlobSimulator(F.Simulator):
         subprocess.run(["g++", "-O2", "-std=c++17", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY", *defs,
                         f"-I{mj}/include", "-o", self.exe, os.path.join(F.ROOT, "tools", "fit_sim.cpp"), lib,
                         f"-Wl,-rpath,{mj}"], check=True)
-        self.xml = {}
-        for flex in (0, 1):
+        self.xml, self.flex_gear = {}, {}
+        for flex, gear in ((0, 0), (1, 0), (0, 1), (1, 1)):
             text = physics.build_model_xml({**model, "leg_flex_stiffness": 3.0 * flex})
+            text = gear_play(text) if gear else text
             assert OPTION in text
-            path = os.path.join(self.dir, f"m{flex}.xml")
+            path = os.path.join(self.dir, f"m{flex}{gear}.xml")
             with open(path, "w") as f:
                 f.write(text.replace(OPTION, EXACT))
-            self.xml[flex, 0] = self.xml[flex, 1] = path
+            self.flex_gear[flex, gear] = path
+
+    def run(self, jobs):
+        gear = int(jobs[0][0].get("gear", 0.0) > 0.05)
+        self.xml = {(f, p): self.flex_gear[f, gear] for f in (0, 1) for p in (0, 1)}
+        return super().run(jobs)
 
 
 def simulator(payload, name):
@@ -62,7 +79,11 @@ def tap(cand, front):
     """Finger tap on the standing robot in the same simulation as the walking -> tap_test.analyse."""
     k, c = cand["stiffness"], cand["damping"]
     text = physics.build_model_xml({"leg_flex_stiffness": k, "leg_flex_damping": c} if k > 0 else {}).replace(OPTION, EXACT)
-    m = mujoco.MjModel.from_xml_string(text)
+    gear = cand.get("gear", 0.0)
+    m = mujoco.MjModel.from_xml_string(gear_play(text) if gear > 0.05 else text)
+    for j in range(m.njnt):
+        if m.joint(j).name.startswith("gear_"):
+            m.jnt_range[j] = np.radians([-gear / 2, gear / 2])
     m.geom_friction[:, 0], m.geom_solref[:, 0], m.geom_solref[:, 1] = cand["friction"], cand["paw_t"], cand["paw_d"]
     m.actuator_gainprm[:, 0], m.actuator_biasprm[:, 1] = cand.get("kp", 5.0), -cand.get("kp", 5.0)
     d, b, dt = mujoco.MjData(m), m.body("body").id, m.opt.timestep
