@@ -40,7 +40,7 @@ def test_mirror_maps_match_physics():
     env_b = make_env(DEFAULTS, cmd_schedule=[(0.0, 0.10, -1.5)])
     s_a = env_a.reset(jax.random.PRNGKey(3))
     ps = s_a.pipeline_state
-    q_m, qd_m = _mirror_q_qd(ps.q, ps.qd, env_a._joint_qpos_start)
+    q_m, qd_m = _mirror_q_qd(ps.q, ps.qd, 7)
     info_b = dict(s_a.info)
     info_b["ik_phase"] = jp.array(0.5)
     info_b["cmd"] = s_a.info["cmd"] * jp.array([1.0, -1.0])

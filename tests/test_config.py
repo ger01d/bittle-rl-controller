@@ -32,6 +32,14 @@ def test_overrides_parse_json():
     assert cfg["command"]["vx_back_range"] == [] and cfg["ppo"]["seed"] == 3
 
 
+def _rigid_model_keys(cfg, ref):
+    """Soft legs, weight offset: added after these runs; the defaults must be off."""
+    for key, val in ref["model"].items():
+        if key.startswith(("leg_", "weight_")):
+            cfg["model"].setdefault(key, val)
+            assert val == 0.0 or key == "leg_flex_damping"
+
+
 def test_pretrained_config_is_the_baseline():
     cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_walk", "config.json")))
     ref = config.build(None, ["ppo.seed=1"])
@@ -39,6 +47,7 @@ def test_pretrained_config_is_the_baseline():
         if "drop" in key or "lift" in key:
             cfg["command"].setdefault(key, val)
     assert ref["command"]["drop_max_cm"] == ref["command"]["lift_max_cm"] == 0.0
+    _rigid_model_keys(cfg, ref)
     for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
         assert cfg[key] == ref[key], key
 
@@ -50,5 +59,6 @@ def test_pretrained_crawl_config_matches_the_yaml():
         if "lift" in key:
             cfg["command"].setdefault(key, val)
     assert ref["command"]["lift_max_cm"] == 0.0
+    _rigid_model_keys(cfg, ref)
     for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
         assert cfg[key] == ref[key], key

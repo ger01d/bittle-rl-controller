@@ -28,6 +28,7 @@ from brax.mjx import pipeline
 
 from . import ik_gait_gen
 from .config import DEFAULTS
+from .physics import JOINT_NAMES, whole_robot_shift
 
 MODEL_XML = os.path.join(os.path.dirname(__file__), "model", "bittle.xml")
 
@@ -167,7 +168,9 @@ class BittleEnv(Env):
                  ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3,
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
-                 cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0), **reward):
+                 cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0),
+                 weight_offset_mm: float = 0.0, weight_offset_rand_mm: float = 0.0, imu_roll_deg: float = None,
+                 **reward):
         """cmd_schedule: [(t_s, vx[, curvature[, drop_cm[, lift_cm]]]), ...] piecewise-constant command
         over episode time instead of random sampling (evaluation, video, export).
         Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
@@ -176,7 +179,10 @@ class BittleEnv(Env):
         cmd_drop_max_cm > 0: body height command, 0 .. max cm below the default stance, drawn with
         its own timer; the applied drop is rate-limited (ik_gait_gen.drop_step) and observed.
         cmd_lift_max_cm > 0: higher steps, same scheme; the lift is 0 while the body is lowered
-        (ik_gait_gen.lift_step)."""
+        (ik_gait_gen.lift_step).
+        weight_offset_mm (+ U(+-weight_offset_rand_mm) per episode): sideways centre of gravity of
+        the whole robot, + = left. imu_roll_deg: zero error of the IMU roll in the policy's
+        observation (tools/fit_model.py; None = exact IMU)."""
         _cfg = {**DEFAULTS["reward"], **reward}
         self._cmd_vx_range = tuple(float(v) for v in cmd_vx_range)
         self._cmd_resample_s = tuple(float(v) for v in cmd_resample_s)
@@ -264,10 +270,24 @@ class BittleEnv(Env):
         self._ik_cx, self._ik_ch = jp.asarray(cx), jp.asarray(ch)
         self._n_joints = 8
         self._body_id = _find_body_id(self.sys, "body")
-        self._joint_qpos_start = 7
+        # servo joints by name: the soft upper legs (physics.build_model_xml) add passive joints in between
+        m = self.sys.mj_model
+        servo = [m.joint(n).id for n in JOINT_NAMES]
+        self._joint_qpos_ids = jp.array(m.jnt_qposadr[servo])
+        self._joint_qvel_ids = jp.array(m.jnt_dofadr[servo])
+        self._weight_rand = float(weight_offset_rand_mm)
+        self._weight_gain = whole_robot_shift(m, self._body_id, 0.001)    # [m] of the body mass per mm
+        if weight_offset_mm:
+            self.sys = self._shift_weight(float(weight_offset_mm))
+        self._imu_roll = imu_roll_deg
         self._actuator_from_joint = jp.array([0, 2, 6, 4, 1, 3, 7, 5])
         self._paw_site_ids = jp.array([0, 1, 2, 3])
         self._default_angles = self._joint_angs_init * self._bound_ang
+
+    def _shift_weight(self, offset_mm):
+        """System with the whole robot's centre of gravity moved sideways by offset_mm (+ = left)."""
+        ipos = jp.asarray(self.sys.body_ipos)
+        return self.sys.tree_replace({"body_ipos": ipos.at[self._body_id, 1].add(offset_mm * self._weight_gain)})
 
     # ------------------------------------------------------------------ sizes
     @property
@@ -427,7 +447,7 @@ class BittleEnv(Env):
             q = q.at[2].add(-0.01 * drop_info["drop"])
         lift_info = self._lift_info_reset(jax.random.fold_in(rng, 13), drop_info["drop"]) if self._lift_on else {}
         init_joint_angles = init_joint_angles + jax.random.uniform(rng1, (self._n_joints,), minval=-0.05, maxval=0.05)
-        q = q.at[self._joint_qpos_start:self._joint_qpos_start + self._n_joints].set(init_joint_angles)
+        q = q.at[self._joint_qpos_ids].set(init_joint_angles)
         base_vel_noise = jax.random.uniform(rng2, (6,), minval=jp.array([-0.1, -0.1, -0.05, -0.2, -0.2, -0.2]),
                                             maxval=jp.array([0.1, 0.1, 0.05, 0.2, 0.2, 0.2]))
         qd = qd.at[:6].set(base_vel_noise)
@@ -472,6 +492,8 @@ class BittleEnv(Env):
         info.update(lift_info)
         info.update(self._model_info_reset(drop_info.get("start_angles", self._default_angles)))
         info.update(ik_info)
+        if self._weight_rand > 0.0:        # own random key; drawn anew at the first step of an episode
+            info["weight_rng"], info["weight_mm"] = jax.random.fold_in(rng, 17), jp.array(0.0)
         zero = jp.array(0.0)
         metrics = {k: zero for k in ("vel_tracking", "yaw_track", "heading", "orientation", "slew", "ik_smooth",
                                      "forward_vel", "fallen", "cmd_vx", "vel_err", "yaw_rate_cmd", "yaw_err")}
@@ -559,8 +581,16 @@ class BittleEnv(Env):
             model_info["fw_pos"], model_info["fw_vel"] = fw_pos, fw_vel
         actuator_targets = phys_angs[self._actuator_from_joint]
 
+        sys = self.sys
+        if self._weight_rand > 0.0:
+            w_rng, w_key = jax.random.split(state.info["weight_rng"])
+            drawn = jax.random.uniform(w_key, (), minval=-self._weight_rand, maxval=self._weight_rand)
+            weight = jp.where(first_step, drawn, state.info["weight_mm"])
+            model_info["weight_rng"], model_info["weight_mm"] = w_rng, weight
+            sys = self._shift_weight(weight)
+
         def body(s, _):
-            return pipeline.step(self.sys, s, actuator_targets), None
+            return pipeline.step(sys, s, actuator_targets), None
         sim_state, _ = jax.lax.scan(body, sim_state, None, length=self._hold_steps)
 
         joint_angs_norm = (joint_angs - self._default_angles) / self._joint_range
@@ -700,6 +730,9 @@ class BittleEnv(Env):
             prev_paw_pos = sim_state.site_xpos[self._paw_site_ids]
 
         body_quat = sim_state.xquat[self._body_id]
+        if self._imu_roll is not None:
+            half = jp.deg2rad(self._imu_roll) / 2.0
+            body_quat = _quat_multiply(body_quat, jp.array([jp.cos(half), jp.sin(half), 0.0, 0.0]))
         body_angvel = sim_state.cvel[self._body_id, :3]
         body_angvel_scaled = jp.clip(body_angvel[:2] * ANG_FACTOR, -1.0, 1.0)
         if self._curv_on:
@@ -709,7 +742,7 @@ class BittleEnv(Env):
             body_quat = _quat_multiply(yaw_quat(-psi), body_quat)
             body_angvel_scaled = jp.clip(rotate_xy(body_angvel, psi) * ANG_FACTOR, -1.0, 1.0)
         if joint_vel is None:
-            joint_vel = sim_state.qd[6:6 + self._n_joints]
+            joint_vel = sim_state.qd[self._joint_qvel_ids]
         joint_vel_norm = jp.clip(joint_vel / JOINT_VEL_MAX, -1.0, 1.0)
 
         yaw_obs = cmd[1] / self._yaw_obs_scale if self._curv_on else cmd[1]
@@ -765,6 +798,7 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_drop_max_cm=c.get("drop_max_cm", 0.0), cmd_p_drop_zero=c.get("p_drop_zero", 0.35),
               cmd_p_drop_full=c.get("p_drop_full", 0.2), cmd_drop_resample_s=c.get("drop_resample_s", (1.0, 4.0)),
               cmd_lift_max_cm=c.get("lift_max_cm", 0.0), cmd_p_lift_zero=c.get("p_lift_zero", 0.45),
-              cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)))
+              cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
+              weight_offset_mm=mdl.get("weight_offset_mm", 0.0), weight_offset_rand_mm=mdl.get("weight_offset_rand_mm", 0.0))
     kw.update(overrides)
     return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])

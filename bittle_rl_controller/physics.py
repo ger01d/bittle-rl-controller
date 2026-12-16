@@ -20,6 +20,11 @@ JOINT_NAMES = [
 # env.py default stance (degrees), same order
 STAND_POSE_DEG = [51.0, -5.0, 51.0, -5.0, 72.0, 3.0, 72.0, 3.0]
 STAND_POSE = dict(zip(JOINT_NAMES, np.deg2rad(STAND_POSE_DEG)))
+# Passive sideways hinges of the soft upper legs (build_model_xml), axis front-to-back through the
+# shoulder / hip, before the servo joint; same leg order as JOINT_NAMES
+LEGS = ("LF", "RF", "LB", "RB")
+FLEX_NAMES = [f"flex_{leg}" for leg in LEGS]
+PLAY_NAMES = [f"play_{leg}" for leg in LEGS]
 PAW_GEOMS = ["paw_LF", "paw_RF", "paw_LB", "paw_RB"]
 # Left/right body pairs that must mirror each other through the x-z plane
 MIRROR_PAIRS = [("left_upper_arm", "right_upper_arm"), ("lowleg1", "lowleg2"),
@@ -37,13 +42,15 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     Defaults (config.DEFAULTS["model"]) return the file unchanged. Otherwise the joint default
     (damping / armature / frictionloss), the position-actuator default (kp / forcerange) and the
     battery body position are rewritten; every pattern must match exactly once.
+    leg_flex_stiffness / leg_play_deg > 0 add the passive sideways hinges of the soft upper legs.
     """
     import re
     with open(xml_path) as f:
         text = f.read()
     mc = dict(_MODEL_DEFAULTS)
     mc.update({k: v for k, v in (model_cfg or {}).items() if k in _MODEL_DEFAULTS})
-    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS):
+    flex = _flex_joints(model_cfg or {})
+    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex:
         return text
 
     def sub(pattern, repl):
@@ -59,7 +66,32 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
         f'<position kp="{g(mc["kp"])}" forcerange="{g(-mc["forcerange"])} {g(mc["forcerange"])}"/>')
     x, y, z = (g(v) for v in mc["battery_pos"])
     sub(r'<body name="battery" pos="[^"]*">', f'<body name="battery" pos="{x} {y} {z}">')
+    for leg, servo in zip(LEGS, JOINT_NAMES[::2]):
+        if flex:
+            servo_joint = f'<joint class="servo_upper_joint" name="{servo}"/>'
+            sub(re.escape(servo_joint), flex.replace("LEG", leg) + servo_joint)
     return text
+
+
+def _flex_joints(model_cfg):
+    """MJCF of the passive hinges of one leg (name suffix LEG), '' = rigid legs."""
+    k, c = float(model_cfg.get("leg_flex_stiffness", 0.0)), float(model_cfg.get("leg_flex_damping", 0.003))
+    play = float(model_cfg.get("leg_play_deg", 0.0))
+    if k < 0 or play < 0:
+        raise ValueError("leg_flex_stiffness and leg_play_deg must be >= 0")
+    common = 'type="hinge" axis="1 0 0" pos="0 0 0.0225" armature="0.00002" frictionloss="0"'
+    out = ""
+    if k > 0:
+        out += f'<joint name="flex_LEG" {common} stiffness="{k!r}" damping="{c!r}"/>'
+    if play > 0:       # free between the stops
+        out += (f'<joint name="play_LEG" {common} stiffness="0" damping="0.0005" range="{-play!r} {play!r}" '
+                f'solreflimit="0.008 1"/>')
+    return out
+
+
+def whole_robot_shift(m, body_id, offset):
+    """Shift [m] of the main body's centre of mass that moves the whole robot's by `offset` [m]."""
+    return offset * float(m.body_subtreemass[body_id] / m.body_mass[body_id])
 
 
 def load(xml_path=MODEL_XML):

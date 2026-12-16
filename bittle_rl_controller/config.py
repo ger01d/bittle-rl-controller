@@ -71,6 +71,14 @@ DEFAULTS = {
         "armature": 0.00025,           # rotor + gear inertia [kg m^2]
         "frictionloss": 0.02,          # joint friction [N m]
         "battery_pos": [-0.013, 0.0, -0.015],   # battery in the body frame [m] (front of the belly slot)
+        # Soft upper legs: they give way sideways (about 3 mm per N at the paw of an extended leg). One
+        # passive sideways hinge per shoulder / hip (physics.build_model_xml); 0 = rigid.
+        "leg_flex_stiffness": 0.0,     # [N m/rad]; 3 mm per N = 3.0
+        "leg_flex_damping": 0.003,     # [N m s/rad]
+        "leg_play_deg": 0.0,           # free play of the shoulder / hip sideways, +- [deg] (a second hinge)
+        # Sideways centre of gravity of the whole robot, + = left (moves the body's mass, not the battery)
+        "weight_offset_mm": 0.0,       # fixed offset [mm]
+        "weight_offset_rand_mm": 0.0,  # plus U(+- this), drawn once per episode
         "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
         "joint_vel_obs": "firmware",   # "firmware": joint-velocity obs from the firmware's actuator
                                        # model of the commands (as on the robot) | "sim": true velocity
