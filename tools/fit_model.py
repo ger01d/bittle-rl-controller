@@ -39,10 +39,11 @@ PARAMS = {
     "height": (0.0, -5.0, 20.0, "mm up"),
     "imu": (0.0, -4.0, 4.0, "deg"), "slope_x": (0.0, -2.0, 2.0, "deg"), "slope_y": (0.0, -2.0, 2.0, "deg"),
     "upper_R": (0.0, -4.0, 4.0, "deg"), "lower_R": (0.0, -4.0, 4.0, "deg"),
-    **{f"servo_{n}": (0.0, -3.0, 3.0, "deg") for n in SERVOS}, "friction": (1.0, 0.5, 2.5, ""), "filter": (1.0, 0.0, 1.0, ""),
+    **{f"servo_{n}": (0.0, -3.0, 3.0, "deg") for n in SERVOS}, "friction": (1.0, 0.5, 1.2, ""),
+    "paw_t": (0.005, 0.005, 0.05, "s"), "paw_d": (1.0, 0.1, 1.0, ""), "filter": (1.0, 0.0, 1.0, ""),
 }
 ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R",
-         *(f"servo_{n}" for n in SERVOS), "friction", "filter")
+         *(f"servo_{n}" for n in SERVOS), "friction", "paw_t", "paw_d", "filter")
 
 
 class Simulator:
