@@ -40,6 +40,17 @@ def pose_deg(shift_mm=0.0, lifted=(), lift_mm=0.0):
     return np.array(out)
 
 
+EXTENDED = np.array([0.0, 90.0] * 4)              # straight legs, vertical
+
+
+def extended_deg(lifted=(), bend_deg=0.0):
+    """Straight legs, the lower legs of the lifted paws bent by bend_deg."""
+    p = EXTENDED.copy()
+    for leg in lifted:
+        p[2 * leg + 1] -= bend_deg
+    return p
+
+
 def smooth(frm, to, n):
     for k in range(1, n + 1):
         f = k / n
@@ -127,6 +138,26 @@ def run(b, shifts, lift_mm, ramp, hold, quiet=False):
     return res
 
 
+def run_extended(b, bends, ramp, hold, repeat=1):
+    """Legs straight, then bend the lower legs of one diagonal: Bittle tips to the side of its weight."""
+    b.move(EXTENDED, 4.0)
+    b.wait(2.0)
+    for _ in range(repeat):
+        for bend in bends:
+            for name, legs in PAIRS.items():
+                r0, p0 = b.attitude()
+                if max(abs(r0), abs(p0)) > 12:
+                    print(f"leaning too far (roll {r0:+.1f} pitch {p0:+.1f}) -- stopping here")
+                    return
+                b.move(extended_deg(legs, bend), ramp)
+                b.wait(hold)
+                r, p = b.attitude()
+                b.move(EXTENDED, ramp)
+                b.wait(hold)
+                side = ("right" if r > r0 else "left") + (" front" if p > p0 else " rear")
+                print(f"lower legs {name} bent {bend:.0f} deg: before roll {r0:+.1f} pitch {p0:+.1f} -> roll {r - r0:+5.1f} pitch {p - p0:+5.1f}  tips to the {side}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sim", action="store_true")
@@ -136,21 +167,28 @@ def main():
     ap.add_argument("--bt", action="store_true")
     ap.add_argument("--bt-mac")
     ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--bend", type=float, nargs="+", metavar="DEG", help="legs straight, bend the lower legs of each diagonal by this")
+    ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--shift", type=float, nargs="+", default=[0.0])
     ap.add_argument("--lift", type=float, default=10.0, help="[mm]")
     ap.add_argument("--ramp", type=float, default=1.0, help="[s]")
     ap.add_argument("--hold", type=float, default=1.5, help="[s]")
     a = ap.parse_args()
     if a.sim:
+        if a.bend:
+            return run_extended(SimBittle(a.com_right, a.fwd, a.up), a.bend, a.ramp, a.hold, a.repeat)
         run(SimBittle(a.com_right, a.fwd, a.up), a.shift, a.lift, a.ramp, a.hold)
         return
     import robot as tool
     link = tool.open_robot(a)
     b = RealBittle(link)
     try:
-        run(b, a.shift, a.lift, a.ramp, a.hold)
+        if a.bend:
+            run_extended(b, a.bend, a.ramp, a.hold, a.repeat)
+        else:
+            run(b, a.shift, a.lift, a.ramp, a.hold)
     finally:
-        b.move(np.array(physics.STAND_POSE_DEG), 1.0)
+        b.move(np.array(physics.STAND_POSE_DEG), 3.0)
     print("Bittle holds the walking stance.")
 
 
