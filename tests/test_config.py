@@ -37,7 +37,7 @@ def _rigid_model_keys(cfg, ref):
     for key, val in ref["model"].items():
         if key.startswith(("leg_", "paw_", "servo_")):
             cfg["model"].setdefault(key, val)
-            assert val == {"leg_flex_damping": 0.003, "paw_friction": 0.6, "leg_vertical_softness_s": 0.005}.get(key, 0.0)
+            assert val == {"leg_flex_damping": 0.003, "paw_friction": 0.6}.get(key, 0.0)
 
 
 def test_pretrained_config_is_the_baseline():

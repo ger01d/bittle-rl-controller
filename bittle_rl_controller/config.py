@@ -71,13 +71,9 @@ DEFAULTS = {
         "armature": 0.00025,           # rotor + gear inertia [kg m^2]
         "frictionloss": 0.02,          # joint friction [N m]
         "battery_pos": [-0.013, 0.0, -0.015],   # battery in the body frame [m] (front of the belly slot)
-        # Soft legs (fitted to finger taps on the standing robot and to walking recordings, modal_train/
-        # fit_modal.py: 0.92 / 0.0015 / 0.06). Sideways: one passive hinge per shoulder / hip, 0 = rigid.
+        # Soft legs (from finger taps on the standing robot: 0.8 / 0.0005 swings 6 times per second). Sideways: one passive hinge per shoulder / hip, 0 = rigid.
         "leg_flex_stiffness": 0.0,     # [N m/rad]
         "leg_flex_damping": 0.003,     # [N m s/rad]
-        # Vertical: everything that gives way when a paw lands (servo play, gears, leg), modelled as a spring
-        # between paw and floor with this time constant; 0.005 = rigid
-        "leg_vertical_softness_s": 0.005,
         "leg_play_deg": 0.0,           # free play of the shoulder / hip sideways, +- [deg] (a second hinge)
         # Paw friction. MuJoCo uses the higher value of paw and floor (floor: 1.0), so only values above
         # 1.0 change the grip. 2.0 reproduces the body shaking of the real robot (tools/fit_model.py).

@@ -113,7 +113,6 @@ def test_bittle_step_model_swings_like_the_real_one():
     root = os.path.join(os.path.dirname(__file__), "..")
     cfg = config.build(os.path.join(root, "configs", "bittle_step.yaml"))
     m = mujoco.MjModel.from_xml_string(physics.build_model_xml(cfg["model"]))
-    np.testing.assert_allclose(m.geom_solref[:, 0], 0.06)
     d = mujoco.MjData(m)
     physics.set_pose(m, d)
     b, dt, rows = m.body("body").id, m.opt.timestep, []
