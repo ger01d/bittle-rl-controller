@@ -64,6 +64,7 @@ def tap(cand, front):
     text = physics.build_model_xml({"leg_flex_stiffness": k, "leg_flex_damping": c} if k > 0 else {}).replace(OPTION, EXACT)
     m = mujoco.MjModel.from_xml_string(text)
     m.geom_friction[:, 0], m.geom_solref[:, 0], m.geom_solref[:, 1] = cand["friction"], cand["paw_t"], cand["paw_d"]
+    m.actuator_gainprm[:, 0], m.actuator_biasprm[:, 1] = cand.get("kp", 5.0), -cand.get("kp", 5.0)
     d, b, dt = mujoco.MjData(m), m.body("body").id, m.opt.timestep
     physics.set_pose(m, d)
     for _ in range(int(1.5 / dt)):

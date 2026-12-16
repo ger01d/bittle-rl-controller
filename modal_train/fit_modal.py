@@ -25,7 +25,7 @@ image = (
 )
 RANGES = {   # low, high, logarithmic
     "stiffness": (0.3, 4.0, True), "damping": (0.0003, 0.008, True), "paw_t": (0.005, 0.06, True), "paw_d": (0.1, 1.0, True),
-    "friction": (0.6, 1.0, False), "servo": (0.0, 3.0, False),
+    "friction": (0.6, 1.0, False), "servo": (0.0, 3.0, False), "kp": (0.5, 10.0, True),
 }
 
 
@@ -79,7 +79,7 @@ def main(run: str, robot: str, other: str = "pretrained/bittle_crawl", fit: str 
     import time
 
     import numpy as np
-    base = {"stiffness": 3.0, "damping": 0.003, "paw_t": 0.005, "paw_d": 1.0, "friction": 0.8, "servo": 0.0}
+    base = {"stiffness": 3.0, "damping": 0.003, "paw_t": 0.005, "paw_d": 1.0, "friction": 0.8, "servo": 0.0, "kp": 5.0}
     base.update({k: float(v) for k, v in (x.split("=") for x in fix.split(",") if x)})
     names = [n for n in fit.split(",") if n not in {x.split("=")[0] for x in fix.split(",") if x}]
     payload = build_payload(run, robot.split(","), other)
