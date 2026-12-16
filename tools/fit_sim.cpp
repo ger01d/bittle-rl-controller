@@ -22,8 +22,9 @@ struct Par {
   double filter;              // 1: IMU orientation from the firmware's filter, 0: exact orientation
   long seed;                  // start noise
 };
-enum { OUT = 13 };            // roll, pitch (as measured) [deg], roll / pitch rate [rad/s], phase, true roll,
-                              // x, y [m], yaw [deg], paw heights LF RF LB RB [m]
+enum { OUT = 15 };            // roll, pitch (as measured) [deg], roll / pitch rate [rad/s], phase, true roll,
+                              // x, y [m], yaw [deg], paw heights LF RF LB RB [m], commanded rear lag [cycles],
+                              // swing share
 
 static void qmul(const double a[4], const double b[4], double o[4]) { mju_mulQuat(o, a, b); }
 
@@ -193,6 +194,7 @@ int main(int argc, char **argv) {
       if (standing) { double q[4] = {qf[0], qf[1], qf[2], qf[3]}; o[0] = rollOf(q); o[1] = pitchOf(q); o[2] = wf[0]; o[3] = wf[1]; o[4] = 0; }
       o[5] = rollOf(d->qpos + 3); o[6] = d->qpos[0]; o[7] = d->qpos[1]; o[8] = yawOf(d->qpos + 3) * 57.29577951;
       for (int k = 0; k < 4; k++) o[9 + k] = d->site_xpos[3 * site[k] + 2];
+      o[13] = ik.params[8] + 0.5f * (ik.dphi[2] - ik.dphi[0] + ik.dphi[3] - ik.dphi[1]); o[14] = ik.params[7];
     }
     if (gUnstable) for (float &v : out) v = NAN;      // unusable parameters
     gUnstable = 0;

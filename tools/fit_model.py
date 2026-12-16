@@ -30,7 +30,7 @@ from bittle_rl_controller import physics  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DT, BINS, SETTLE = 0.02, 20, 60
-COLS = ("roll", "pitch", "wx", "wy", "phase", "true_roll", "x", "y", "yaw", "zLF", "zRF", "zLB", "zRB")
+COLS = ("roll", "pitch", "wx", "wy", "phase", "true_roll", "x", "y", "yaw", "zLF", "zRF", "zLB", "zRB", "lag", "swing")
 SERVOS = ("LFs", "LFe", "RFs", "RFe", "LBh", "LBk", "RBh", "RBk")
 # name: (default, low, high, unit)
 PARAMS = {
