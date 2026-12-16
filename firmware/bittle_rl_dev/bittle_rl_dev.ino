@@ -1308,7 +1308,7 @@ void processSerialFrom(Stream &port) {
           us += i ? s.dt : 0;
           port.printf("Y %d %lu %.2f %.2f %.2f %.4f %.4f %.4f\n", k + 1, us, s.v[0] / 100.0f, s.v[1] / 100.0f,
                       s.v[2] / 100.0f, s.v[3] / 10000.0f, s.v[4] / 10000.0f, s.v[5] / 10000.0f);
-          if (i % 10 == 9) delay(2);
+          delay(4);                                       // Bluetooth drops lines that come faster
         }
       }
       for (int k = 0; k < 8; k++) free(tap[k]);

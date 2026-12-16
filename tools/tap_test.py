@@ -25,16 +25,24 @@ def record(args):
     link = T.open_robot(args)
     b = L.RealBittle(link)                        # slowly into the walking stance, then hold
     print("standing, roll/pitch %+.1f/%+.1f" % b.attitude())
-    link.send(f"Y {args.taps} {args.timeout}\n")
-    rows, t0 = [], time.time()
-    while time.time() - t0 < args.timeout + 60:
-        line = link.readline()
-        if line.startswith("Y END"):
-            break
-        if line.startswith(("Y READY", "Y TAP", "Y ERR")):
-            print(line, flush=True)
-        elif line.startswith("Y ") and len(line.split()) == 9:
-            rows.append([float(x) for x in line.split()[1:]])
+    rows, t0, n = [], time.time(), 0               # one tap per request: longer answers get lost on Bluetooth
+    while n < args.taps and time.time() - t0 < args.timeout:
+        link.send("Y 1 %d\n" % max(5, int(args.timeout - (time.time() - t0))))
+        one = []
+        while True:
+            line = link.readline()
+            if line.startswith("Y END"):
+                break
+            if line.startswith("Y ERR"):
+                raise SystemExit(line)
+            if line.startswith("Y ") and len(line.split()) == 9:
+                one.append([n + 1.0] + [float(x) for x in line.split()[2:]])
+            if time.time() - t0 > args.timeout + 20:
+                break
+        if one:
+            n += 1
+            rows += one
+            print(f"tap {n}: {len(one)} samples", flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", newline="") as f:
         w = csv.writer(f)
