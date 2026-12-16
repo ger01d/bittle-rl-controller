@@ -3,7 +3,7 @@
     python -m bittle_rl_controller.export --run runs/my_walk [--ckpt N]
         [--header firmware/bittle_rl_dualshock/policy_weights.h] [--cmd-vx-back-max 0.10]
         [--cmd-vx-low FWD BACK] [--cmd-vx-lift FWD BACK]
-        [--cmd-vx-min-lift FWD] [--no-lift-backward]
+        [--cmd-vx-min-lift FWD] [--no-lift-backward] [--shoulder-max DEG]
 
 Writes
     <run>/export/policy.bin   binary for the upload to the developer firmware (`U` command, LittleFS)
@@ -316,6 +316,9 @@ def main(argv=None):
     p.add_argument("--cmd-vx-min-lift", type=float, metavar="FWD",
                    help="slowest forward walk [m/s] with the highest steps (the stick range narrows with R2)")
     p.add_argument("--no-lift-backward", action="store_true", help="R2 has no effect when walking backward")
+    p.add_argument("--shoulder-max", type=float, metavar="DEG",
+                   help="limit of the front shoulders on the robot (trained: 80): keeps the knee servos away from "
+                        "the body in high steps")
     args = p.parse_args(argv)
 
     from . import firmware_model as fm
@@ -341,6 +344,10 @@ def main(argv=None):
             raise SystemExit("--cmd-vx-min-lift: must be within 0.03 .. top speed at full lift")
         pack.ik["cmd_vx_min_lift"] = args.cmd_vx_min_lift
     pack.ik["lift_backward"] = not args.no_lift_backward
+    if args.shoulder_max is not None:
+        if not 60.0 <= args.shoulder_max <= 80.0:
+            raise SystemExit("--shoulder-max: must be within 60 .. 80 deg")
+        pack.cfg["joint_max_deg"][[0, 2]] = args.shoulder_max
     if pack.obs_size not in FIRMWARE_OBS_SIZES:
         raise SystemExit(f"policy obs size {pack.obs_size}: the firmware takes {FIRMWARE_OBS_SIZES}")
     out_dir = os.path.join(args.run, "export")
