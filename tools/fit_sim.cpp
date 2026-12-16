@@ -13,7 +13,7 @@
 
 struct Par {
   double k, c, play;          // soft legs: stiffness [N m/rad], damping [N m s/rad], play +- [deg]
-  double com, batt;           // centre of gravity of the whole robot to the left / forward [mm]
+  double com, batt, height;   // centre of gravity of the whole robot to the left / forward / up [mm]
   double imu;                 // IMU zero error, roll [deg], + = reads right side down
   double slopeX, slopeY;      // floor slope: downhill forward / to the left [deg]
   double upR, loR;            // calibration error of the right legs: upper, lower joints [deg]
@@ -91,13 +91,14 @@ int main(int argc, char **argv) {
   for (int k = 0; k < 4; k++) { char n[32]; snprintf(n, 32, "site_paw_%s", leg[k]); site[k] = mj_name2id(m0, mjOBJ_SITE, n); }
   std::vector<float> out((size_t)N * OUT);
   Par p;
-  while (scanf("%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %ld", &p.k, &p.c, &p.play, &p.com, &p.batt, &p.imu, &p.slopeX,
-               &p.slopeY, &p.upR, &p.loR, &p.filter, &p.seed) == 12) {
+  while (scanf("%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %ld", &p.k, &p.c, &p.play, &p.com, &p.batt, &p.height, &p.imu, &p.slopeX,
+               &p.slopeY, &p.upR, &p.loR, &p.filter, &p.seed) == 13) {
     mjModel *m = mj_copyModel(nullptr, m0);
     mjData *d = mj_makeData(m);
     double ratio = m->body_subtreemass[body] / m->body_mass[body];
     m->body_ipos[3 * body + 1] += p.com * 0.001 * ratio;
     m->body_ipos[3 * body] += p.batt * 0.001 * ratio;
+    m->body_ipos[3 * body + 2] += p.height * 0.001 * ratio;
     for (int k = 0; k < 4; k++) {
       char n[32]; snprintf(n, 32, "flex_%s", leg[k]); int j = jid(m, n);
       if (j >= 0) { m->jnt_stiffness[j] = p.k; m->dof_damping[m->jnt_dofadr[j]] = p.c; }

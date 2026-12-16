@@ -8,6 +8,7 @@ The same policy walks the recorded command sequence in the simulation (tools/fit
 own policy core + MuJoCo + the robot's IMU filter). Robot and simulation are compared per command segment,
 over one gait cycle (the telemetry holds the cycle time, so the gait phase is known at every step):
   lean     mean roll [deg], + = right side down
+  side     how far it rolls to the left and to the right (5th / 95th percentile) [deg]
   roll     roll rate over the gait cycle (raw gyro) [deg/s]: size and shape
   pitch    the same for the pitch rate
 The search is random sampling followed by narrowing around the best; the spread of the good solutions
@@ -32,11 +33,12 @@ COLS = ("roll", "pitch", "wx", "wy", "phase", "true_roll", "x", "y", "yaw", "zLF
 # name: (default, low, high, unit)
 PARAMS = {
     "stiffness": (0.0, 1.0, 6.0, "N m/rad"), "damping": (0.003, 0.001, 0.02, "N m s/rad"),
-    "play": (0.0, 0.0, 6.0, "deg"), "com": (0.0, -7.0, 7.0, "mm left"), "batt": (0.0, -8.0, 8.0, "mm fwd"),
+    "play": (0.0, 0.0, 6.0, "deg"), "com": (0.0, -10.0, 10.0, "mm left"), "batt": (0.0, -8.0, 8.0, "mm fwd"),
+    "height": (0.0, -5.0, 20.0, "mm up"),
     "imu": (0.0, -4.0, 4.0, "deg"), "slope_x": (0.0, -2.0, 2.0, "deg"), "slope_y": (0.0, -2.0, 2.0, "deg"),
     "upper_R": (0.0, -4.0, 4.0, "deg"), "lower_R": (0.0, -4.0, 4.0, "deg"), "filter": (1.0, 0.0, 1.0, ""),
 }
-ORDER = ("stiffness", "damping", "play", "com", "batt", "imu", "slope_x", "slope_y", "upper_R", "lower_R", "filter")
+ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R", "filter")
 
 
 class Simulator:
@@ -118,12 +120,13 @@ def features(sig, segs):
         s = slice(a + SETTLE, b)
         if not np.isfinite(sig["roll"][a:b]).all():                    # unstable simulation
             nan = np.full(BINS, np.nan)
-            out.append({"lean": np.nan, "wx": nan, "wy": nan, "worst": np.nan, "size": np.nan, "size_pitch": np.nan})
+            out.append({"lean": np.nan, "left": np.nan, "right": np.nan, "wx": nan, "wy": nan, "worst": np.nan, "size": np.nan, "size_pitch": np.nan})
             continue
         k = np.minimum((sig["phase"][s] * BINS).astype(int), BINS - 1)
         n = np.maximum(np.bincount(k, minlength=BINS), 1)
         prof = [np.degrees(np.bincount(k, sig[c][s], BINS) / n) for c in ("wx", "wy")]
-        out.append({"lean": float(np.mean(sig["roll"][s])), "wx": prof[0], "wy": prof[1],
+        lo, hi = np.percentile(sig["roll"][s], (5, 95))
+        out.append({"lean": float(np.mean(sig["roll"][s])), "left": float(-lo), "right": float(hi), "wx": prof[0], "wy": prof[1],
                     "worst": float(np.abs(sig["roll"][a:b]).max()),
                     "size": float(np.degrees(np.std(sig["wx"][s]))), "size_pitch": float(np.degrees(np.std(sig["wy"][s])))})
     return out
@@ -131,10 +134,11 @@ def features(sig, segs):
 
 def distance(f, g):
     """Squared differences robot f / simulation g in units of what counts as a good match
-    (lean 1 deg, size 20 %, shape 40 % of the robot's)."""
+    (lean 1 deg, roll to the left / right 3 deg, size 20 %, shape 40 % of the robot's)."""
     def rel(key):
         return np.sqrt(np.mean((f[key] - g[key]) ** 2)) / max(np.sqrt(np.mean(f[key] ** 2)), 3.0)
-    terms = {"lean": (f["lean"] - g["lean"]) / 1.0, "roll size": np.log(g["size"] / f["size"]) / 0.2,
+    terms = {"lean": (f["lean"] - g["lean"]) / 1.0,
+             "side": np.hypot(f["left"] - g["left"], f["right"] - g["right"]) / 3.0, "roll size": np.log(g["size"] / f["size"]) / 0.2,
              "pitch size": np.log(g["size_pitch"] / f["size_pitch"]) / 0.2,
              "roll shape": rel("wx") / 0.4, "pitch shape": rel("wy") / 0.4}
     return {k: float(min(v * v, 25.0)) if np.isfinite(v) else 25.0 for k, v in terms.items()}
