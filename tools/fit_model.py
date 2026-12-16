@@ -30,15 +30,18 @@ from bittle_rl_controller import physics  # noqa: E402
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DT, BINS, SETTLE = 0.02, 20, 60
 COLS = ("roll", "pitch", "wx", "wy", "phase", "true_roll", "x", "y", "yaw", "zLF", "zRF", "zLB", "zRB")
+SERVOS = ("LFs", "LFe", "RFs", "RFe", "LBh", "LBk", "RBh", "RBk")
 # name: (default, low, high, unit)
 PARAMS = {
     "stiffness": (0.0, 1.0, 6.0, "N m/rad"), "damping": (0.003, 0.001, 0.02, "N m s/rad"),
     "play": (0.0, 0.0, 6.0, "deg"), "com": (0.0, -10.0, 10.0, "mm left"), "batt": (0.0, -8.0, 8.0, "mm fwd"),
     "height": (0.0, -5.0, 20.0, "mm up"),
     "imu": (0.0, -4.0, 4.0, "deg"), "slope_x": (0.0, -2.0, 2.0, "deg"), "slope_y": (0.0, -2.0, 2.0, "deg"),
-    "upper_R": (0.0, -4.0, 4.0, "deg"), "lower_R": (0.0, -4.0, 4.0, "deg"), "filter": (1.0, 0.0, 1.0, ""),
+    "upper_R": (0.0, -4.0, 4.0, "deg"), "lower_R": (0.0, -4.0, 4.0, "deg"),
+    **{f"servo_{n}": (0.0, -3.0, 3.0, "deg") for n in SERVOS}, "grip": (1.0, 0.5, 2.5, "x"), "filter": (1.0, 0.0, 1.0, ""),
 }
-ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R", "filter")
+ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R",
+         *(f"servo_{n}" for n in SERVOS), "grip", "filter")
 
 
 class Simulator:
