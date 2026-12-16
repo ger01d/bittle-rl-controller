@@ -1256,6 +1256,66 @@ void processSerialFrom(Stream &port) {
       break;
     }
 
+    case 'Y': {
+      // Tap test: "Y <taps> <timeout_s>". The servos keep holding; every tap on the body is recorded by
+      // itself (raw gyro + accelerometer at 200 Hz, 0.2 s before to 1.3 s after), then sent as
+      // "Y <tap> <us> <gyro x y z dps> <acc x y z g>" in body axes (x forward, y left, z up). Any byte ends it.
+      String ya = port.readStringUntil('\n');
+      int nTaps = 8, tmo = 90;
+      sscanf(ya.c_str(), "%d %d", &nTaps, &tmo);
+      nTaps = constrain(nTaps, 1, 8);
+      tmo = constrain(tmo, 5, 180);
+      if (imuType != IMU_ICM42670) { port.println("Y ERR needs the ICM42670"); break; }
+      struct Sample { uint16_t dt; int16_t v[6]; };
+      const int PRE = 40, LEN = 300;
+      static Sample ring[PRE];
+      Sample *tap[8] = {nullptr};
+      int got = 0, nRing = 0, fill = -1, quiet = 0;
+      float last[6] = {0};
+      unsigned long t0 = millis(), tPrev = micros();
+      port.printf("Y READY %d taps, %d s\n", nTaps, tmo);
+      while (!port.available() && got < nTaps && millis() - t0 < (unsigned long)tmo * 1000UL) {
+        readIMU();
+        float v[6] = {-icm.gx_real, -icm.gy_real, icm.gz_real, -icm.ax_real, -icm.ay_real, icm.az_real};
+        if (memcmp(v, last, sizeof v) == 0) { delayMicroseconds(300); continue; }   // no new sample yet
+        memcpy(last, v, sizeof v);
+        Sample s;
+        unsigned long now = micros();
+        s.dt = (uint16_t)min(now - tPrev, 65535UL);
+        tPrev = now;
+        for (int i = 0; i < 6; i++) s.v[i] = (int16_t)lroundf(v[i] * (i < 3 ? 100.0f : 10000.0f));
+        if (fill >= 0) {                                  // recording a tap
+          tap[got][fill++] = s;
+          if (fill == LEN) { got++; fill = -1; nRing = 0; quiet = 0; port.printf("Y TAP %d\n", got); tPrev = micros(); }
+          continue;
+        }
+        if (nRing < PRE) ring[nRing++] = s;
+        else { memmove(ring, ring + 1, sizeof(Sample) * (PRE - 1)); ring[PRE - 1] = s; }
+        float g = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (quiet < PRE) { quiet = g < 4.0f ? quiet + 1 : 0; continue; }            // calm before the next tap
+        if (g > 10.0f && nRing == PRE) {
+          tap[got] = (Sample *)malloc(sizeof(Sample) * LEN);
+          if (!tap[got]) { port.println("Y ERR memory"); break; }
+          memcpy(tap[got], ring, sizeof(Sample) * PRE);
+          fill = PRE;
+        }
+      }
+      while (port.available()) port.read();
+      for (int k = 0; k < got; k++) {
+        unsigned long us = 0;
+        for (int i = 0; i < LEN; i++) {
+          const Sample &s = tap[k][i];
+          us += i ? s.dt : 0;
+          port.printf("Y %d %lu %.2f %.2f %.2f %.4f %.4f %.4f\n", k + 1, us, s.v[0] / 100.0f, s.v[1] / 100.0f,
+                      s.v[2] / 100.0f, s.v[3] / 10000.0f, s.v[4] / 10000.0f, s.v[5] / 10000.0f);
+          if (i % 10 == 9) delay(2);
+        }
+      }
+      for (int k = 0; k < 8; k++) free(tap[k]);
+      port.printf("Y END %d\n", got);
+      break;
+    }
+
     case 'Q': {
       // Test the battery protection without a low battery: "Q 6.0" fakes the battery reading
       // (filter included) until reboot; "Q -1" returns to the real reading.
