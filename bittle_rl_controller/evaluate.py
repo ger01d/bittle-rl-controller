@@ -2,7 +2,8 @@
 
     python -m bittle_rl_controller.evaluate --run pretrained/bittle_walk --video walk.mp4
     python -m bittle_rl_controller.evaluate --run runs/my_walk [--ckpt N] [--viewer]
-        [--cmd 0.15 [--curv 2.5] | --program HOLD v1 k1 v2 k2 ...] [--video-size 1280x720]
+        [--cmd 0.15 [--curv 2.5] | --program HOLD v1 k1 v2 k2 ...] [--drop 2 | --drop 0 1 2 ...]
+        [--video-size 1280x720] [--side]
 
 Default command program (4 s each): 0.10, 0.20 straight, 0.15 curve left / right, back 0.05,
 back 0.10, back 0.10 curve left / right. Curvature kappa [1/m], + = left (radius 1/kappa).
@@ -18,6 +19,7 @@ import warnings
 import numpy as np
 
 PROGRAM_DEFAULT = (4.0, 0.10, 0.0, 0.20, 0.0, 0.15, 2.5, 0.15, -2.5, -0.05, 0.0, -0.10, 0.0, -0.10, 2.5, -0.10, -2.5)
+BELLY_BELOW_BODY_MM = 22.5     # battery bottom below the body frame (model/bittle.xml)
 
 
 def load_run(run_dir, ckpt=None):
@@ -32,11 +34,17 @@ def load_run(run_dir, ckpt=None):
     return cfg, params_path, xml
 
 
-def program_schedule(hold_s, *pairs):
-    """Command program [(k * hold_s, v_k, kappa_k)] (the developer firmware's `G <s> P hold v k ...`)."""
+def program_schedule(hold_s, *pairs, drops=None):
+    """Command program [(k * hold_s, v_k, kappa_k[, drop_k])] (the developer firmware's `G <s> P hold v k ...`)."""
     if len(pairs) % 2:
         raise ValueError("program needs v/kappa pairs")
-    return [(i * hold_s, float(pairs[2 * i]), float(pairs[2 * i + 1])) for i in range(len(pairs) // 2)]
+    sched = [(i * hold_s, float(pairs[2 * i]), float(pairs[2 * i + 1])) for i in range(len(pairs) // 2)]
+    if drops is None:
+        return sched
+    drops = [float(d) for d in np.atleast_1d(drops)]
+    if len(drops) not in (1, len(sched)):
+        raise ValueError(f"drops: 1 or {len(sched)} values, got {len(drops)}")
+    return [(*e, drops[i % len(drops)]) for i, e in enumerate(sched)]
 
 
 def _curv_label(v, w):
@@ -73,11 +81,12 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
         rng, key = jax.random.split(rng)
         obs_in = state.obs["state"]          # what the policy saw for this action
         cmd_in = state.info["cmd"]           # [speed, yaw rate] in that obs
+        drop_in = state.info.get("drop", cmd_in[0] * 0.0)   # applied body drop [cm] in that obs
         action, _ = inference_fn(state.obs, key)
         state = env.step(state, action)
         ps = state.pipeline_state
         out = (ps.q, ps.qd, ps.xpos[env._body_id], ps.xquat[env._body_id], ps.site_xpos[env._paw_site_ids],
-               state.reward, obs_in, state.info["joint_norm"], cmd_in, state.info["ik_params"], action)
+               state.reward, obs_in, state.info["joint_norm"], cmd_in, state.info["ik_params"], action, drop_in)
         return (state, rng), out
 
     @jax.jit
@@ -90,7 +99,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
     t0 = time.time()
     first, traj = jax.device_get(run(jax.random.PRNGKey(seed)))
     print(f"Rollout ({length} steps, JIT included): {time.time() - t0:.1f} s")
-    q, qd, body_pos, body_quat, paw_pos, reward, obs, act, cmd2, ik_params, act_raw = traj
+    q, qd, body_pos, body_quat, paw_pos, reward, obs, act, cmd2, ik_params, act_raw, drop = traj
     return {
         "env": env,
         "q": np.concatenate([first[0][None], q]),
@@ -106,6 +115,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
         "act": act,            # (T, 8) joint targets in action units ((deg - default) / range)
         "ik_params": ik_params,  # (T, 9) applied gait parameters
         "act_raw": act_raw,    # (T, 13) deterministic policy output
+        "drop": drop,          # (T,) applied body drop [cm]
     }
 
 
@@ -148,7 +158,8 @@ def segment_report(r, settle_s=1.0):
     yaw = np.unwrap(np.arctan2(2 * (bq[:, 0] * bq[:, 3] + bq[:, 1] * bq[:, 2]), 1 - 2 * (bq[:, 2] ** 2 + bq[:, 3] ** 2)))
     n_steps = len(r["cmd"])
     rows = []
-    for k, (t0, v_cmd, kappa) in enumerate(sched):
+    z = r["body_pos"][:, 2]
+    for k, (t0, v_cmd, kappa, *drop) in enumerate(sched):
         t1 = sched[k + 1][0] if k + 1 < len(sched) else n_steps * dt
         i0, i1 = int(round((t0 + settle_s) / dt)), min(int(round(t1 / dt)), n_steps)
         if i1 - i0 < 10:
@@ -162,7 +173,8 @@ def segment_report(r, settle_s=1.0):
             v = float(np.sign(v_cmd) * np.sum(np.linalg.norm(np.diff(pts, axis=0), axis=1))
                       / ((len(pts) - 1) * 10 * dt))
         w = float((yaw[min(i1, len(yaw) - 1)] - yaw[i0]) / T)
-        rows.append({"t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / v_cmd,     # + = faster than commanded (also backward)
+        rows.append({"drop": drop[0] if drop else 0.0, "belly_mm": float(z[i0:i1].mean() * 1000) - BELLY_BELOW_BODY_MM,
+                     "t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / v_cmd,     # + = faster than commanded (also backward)
                      "kappa": kappa, "yaw_cmd": kappa * v_cmd, "yaw": w,
                      "radius": float(v / w) if abs(w) > 1e-4 and abs(v) > 0.005 else float("inf")})
     return rows
@@ -177,12 +189,13 @@ def print_report(rep, rows):
     print("  paw sliding while in contact LF/RF/LB/RB " + "/".join(f"{x:.1f}" for x in rep["drag_cm_s"]) + " cm/s")
     if rows:
         print(f"\nCommand tracking (from 1 s after each switch):")
-        print("    t [s]       cmd [m/s]   v [m/s]   error   yaw cmd/act [deg/s]   radius cmd/act [m]")
+        print("    t [s]       cmd [m/s]   v [m/s]   error   yaw cmd/act [deg/s]   radius cmd/act [m]   drop [cm]  belly [mm]")
         for s in rows:
             rc = f"{1 / abs(s['kappa']):.2f}" if s["kappa"] else " inf"
             ra = f"{abs(s['radius']):.2f}" if np.isfinite(s["radius"]) and abs(s["radius"]) < 50 else " inf"
             print(f"  {s['t0']:5.1f}-{s['t1']:5.1f}  {s['cmd']:+.4f}    {s['v']:+.4f}   {s['err_pct']:+5.0f} %"
-                  f"   {np.degrees(s['yaw_cmd']):+6.1f} / {np.degrees(s['yaw']):+6.1f}        {rc} / {ra}")
+                  f"   {np.degrees(s['yaw_cmd']):+6.1f} / {np.degrees(s['yaw']):+6.1f}        {rc} / {ra}"
+                  f"       {s['drop']:4.1f}      {s['belly_mm']:5.1f}")
 
 
 def path_plot(r, out_path, size=640):
@@ -259,8 +272,9 @@ def _caption(frame, text):
     return np.asarray(img)
 
 
-def render_video(xml_path, qs, dt, out_path, width=640, height=480, captions=None):
-    """mp4 of qpos frames following the robot; captions: optional text per frame."""
+def render_video(xml_path, qs, dt, out_path, width=640, height=480, captions=None, side=False):
+    """mp4 of qpos frames following the robot; captions: optional text per frame. side: low camera
+    from the side (shows the body height) instead of the view from above."""
     import imageio
     import mujoco
 
@@ -269,12 +283,14 @@ def render_video(xml_path, qs, dt, out_path, width=640, height=480, captions=Non
     m.vis.global_.offheight = max(m.vis.global_.offheight, height)
     cam = mujoco.MjvCamera()
     cam.distance, cam.elevation, cam.azimuth = 0.7, -55.0, 120.0
+    if side:
+        cam.distance, cam.elevation, cam.azimuth = 0.45, -8.0, 100.0
     with mujoco.Renderer(m, height, width) as renderer:
         frames = []
         for q in qs:
             d.qpos[:] = q
             mujoco.mj_forward(m, d)
-            cam.lookat[:] = d.qpos[:3]
+            cam.lookat[:] = [d.qpos[0], d.qpos[1], 0.045] if side else d.qpos[:3]
             renderer.update_scene(d, camera=cam)
             frame = renderer.render()
             if captions is not None:
@@ -296,18 +312,22 @@ def main(argv=None):
     parser.add_argument("--curv", type=float, default=0.0, metavar="K", help="with --cmd: curvature [1/m], + = left")
     parser.add_argument("--program", type=float, nargs="+", metavar="HOLD_V_K",
                         help="HOLD [s] then v/kappa pairs (default: " + " ".join(str(v) for v in PROGRAM_DEFAULT) + ")")
+    parser.add_argument("--drop", type=float, nargs="+", metavar="CM",
+                        help="body height, cm below the walking stance: one value or one per program segment")
+    parser.add_argument("--side", action="store_true", help="video from the side instead of from above")
     args = parser.parse_args(argv)
 
     cfg, params_path, xml = load_run(args.run, args.ckpt)
     print(f"Evaluating {params_path}")
     if args.cmd is not None:
-        sched = [(0.0, args.cmd, args.curv)]
+        sched = [(0.0, args.cmd, args.curv, *(args.drop or [])[:1])]
     else:
         pr = args.program or PROGRAM_DEFAULT
         if len(pr) < 3 or len(pr[1:]) % 2:
             parser.error("--program takes HOLD then v/kappa pairs")
-        sched = program_schedule(pr[0], *pr[1:])
-    print("Command schedule: " + ", ".join(f"{t:.0f}s {v:+.3f} k{k:+.2f}" for t, v, k in sched))
+        sched = program_schedule(pr[0], *pr[1:], drops=args.drop)
+    print("Command schedule: " + ", ".join(f"{t:.0f}s {v:+.3f} k{k:+.2f}" + "".join(f" drop {x:.1f}" for x in d)
+                                           for t, v, k, *d in sched))
     r = rollout(cfg, params_path, xml, seed=args.seed, cmd_schedule=sched,
                 length=int(round(10.0 / 0.02)) if args.cmd is not None else None)
     rep = gait_report(r)
@@ -325,7 +345,9 @@ def main(argv=None):
         w, h = (int(v) for v in args.video_size.lower().split("x"))
         caps = [f"v {r['cmd'][0]:+.3f} m/s  {_curv_label(r['cmd'][0], r['cmd_yaw'][0])}"] + [
             f"t {i * dt:4.1f}s  v {c:+.3f} m/s  {_curv_label(c, wy)}" for i, (c, wy) in enumerate(zip(r["cmd"], r["cmd_yaw"]))]
-        render_video(xml, r["q"], dt, args.video, width=w, height=h, captions=caps)
+        if r["env"]._drop_on:
+            caps = [f"{c}  body -{d:.1f} cm" for c, d in zip(caps, [r["drop"][0], *r["drop"]])]
+        render_video(xml, r["q"], dt, args.video, width=w, height=h, captions=caps, side=args.side)
         path_plot(r, os.path.splitext(args.video)[0] + "_path.png")
     if args.viewer:
         replay_viewer(xml, r["q"], dt)

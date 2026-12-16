@@ -1,0 +1,9 @@
+# The released version (pretrained/bittle_crawl was trained with this config and ppo.seed 1).
+# bittle_walk + body height: the L2 trigger lowers the body by up to 2 cm, at every speed and curve.
+extends: bittle_walk.yaml
+description: "bittle_crawl: bittle_walk with a body height command, 0-2 cm lower"
+command:
+  drop_max_cm: 2.0                # lowest position [cm below the walking height]; belly 42 -> 22 mm
+  p_drop_zero: 0.35               # share of normal height (keeps normal walking good)
+  p_drop_full: 0.2                # share of the lowest position (trigger fully pulled)
+  drop_resample_s: [1.0, 4.0]     # a new height every 1-4 s, independent of speed and curve

@@ -21,7 +21,11 @@
 #ifndef IK_PHASE_SHIFT_ON
 #error "IK_GAIT_FAMILY needs IK_PHASE_SHIFT_ON"
 #endif
+#ifdef IK_DROP_MAX_CM
+#define PC_OBS 40                 // + body height (applied drop / IK_DROP_MAX_CM) at [37], command [38:40]
+#else
 #define PC_OBS 39
+#endif
 #define PC_NOUT 13
 #elif !defined(IK_PHASE_SHIFT_ON)
 #define PC_OBS 33
@@ -75,7 +79,7 @@ inline const char *parsePolicyBlob(const uint8_t *blob, size_t len, PolicyCfg &o
   auto f32 = [&]() { float v; memcpy(&v, blob + off, 4); off += 4; return v; };
   int version = u16(), nObs = u16(), nAct = u16(), nLayers = u16();
   if (version != 2) return "unsupported format version (firmware reads v2)";
-  if (nObs != PC_OBS) return "obs size differs from firmware (controller firmware: 32 = with speed command)";
+  if (nObs != PC_OBS) return "obs size differs from firmware (with / without body height: flash a matching policy header once)";
   if (nAct != PC_NOUT) return "act size differs from firmware";
   if (nLayers < 1 || nLayers > POLICY_MAX_LAYERS) return "bad layer count";
   out.nLayers = nLayers;
@@ -155,9 +159,9 @@ struct SimActuator {
   float velFilt[PC_ACT];  // unused, kept for the diagnostic commands
   explicit SimActuator(const PolicyCfg *c) : cfg(c) {}
 
-  void reset() {
+  void reset(const float *startDeg = nullptr) {      // nullptr: the default stance
     for (int i = 0; i < PC_ACT; i++) {
-      pos[i] = cfg->defaultDeg[i] * 0.017453293f;
+      pos[i] = (startDeg ? startDeg[i] : cfg->defaultDeg[i]) * 0.017453293f;
       vel[i] = 0; velFilt[i] = 0;
     }
   }
@@ -294,12 +298,16 @@ static const float IK_K_SPEED = 0.0265f, IK_KAPPA_PIVOT = 4.5f, IK_FF_T = 1.5f, 
 static const float IK_FF_H_FRONT = 0.5f, IK_FF_H_REAR = 2.0f;
 static const float IK_DIR_L0 = 1.0f, IK_DIR_RATE_S = 0.5f;
 static const float IK_PI = 3.14159265358979f;
+// Lowered body (command.drop_max_cm, L2 trigger), per cm of drop: paws forward front / rear, flatter
+// rear swing; the applied drop moves through its full range in IK_DROP_RATE_S (ik_gait_gen DROP_*).
+static const float IK_DROP_SHIFT_F = 1.0f, IK_DROP_SHIFT_R = 0.25f, IK_DROP_H_REAR = 0.25f, IK_DROP_RATE_S = 0.3f;
 
 struct IkState {
   float params[IK_NPAR];   // applied gait parameters: L LF RF LB RB [cm], H front, H rear [cm], T [s]
   float phase;             // global gait phase [cycles, 0..1)
   float dir;               // walking direction -1..+1 (footfall order)
   float cx[4], ch[4];      // stance centre per leg (paw x, height relative to the joint) [cm]
+  float drop;              // applied body drop below the default stance [cm] (0 without IK_DROP_MAX_CM)
   float dphi[4];           // applied per-leg phase shifts [cycles] (ik_phase_shift; 0 otherwise)
 };
 
@@ -308,7 +316,9 @@ inline void ikFk(float q1, float q2, float &x, float &z) {
   z = -(IK_UPPER * sinf(q1) + IK_LOWER * sinf(q1 + q2));
 }
 // Episode start (env reset): standing params (L = 0, H = 0, T = mid), phase 0, forward order.
-inline void ikReset(IkState &s, const PolicyCfg &p) {
+// drop: start standing this much lower [cm].
+inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f) {
+  s.drop = drop;
   for (int i = 0; i < 4; i++) s.params[i] = 0.0f;
   s.params[4] = 0.0f; s.params[5] = 0.0f; s.params[6] = 0.5f * (1.0f + 2.5f);   // T_MIN, T_MAX: 1.75 s
 #ifdef IK_GAIT_FAMILY
@@ -363,6 +373,28 @@ inline void ikTwoLink(float dx, float dz, float &q1, float &q2) {
   q1 = theta + acosf(ca);
   q2 = -(IK_PI - acosf(cb));
 }
+// Stance centre of leg k with the body lowered by s.drop (ik_gait_gen.lowered_stance).
+inline void ikCentre(const IkState &s, int k, float &x, float &h) {
+  x = s.cx[k] + s.drop * (k < 2 ? IK_DROP_SHIFT_F : IK_DROP_SHIFT_R);
+  h = s.ch[k] - s.drop;
+}
+// Joint angles [deg] of standing at the applied height (ik_gait_gen.stance_deg).
+inline void ikStanceDeg(const IkState &s, float deg[PC_ACT]) {
+  for (int k = 0; k < 4; k++) {
+    float x, h, q1, q2;
+    ikCentre(s, k, x, h);
+    ikTwoLink(x, -h, q1, q2);
+    deg[2 * k] = q1 * 57.29577951f - 90.0f;
+    deg[2 * k + 1] = q2 * 57.29577951f + 90.0f;
+  }
+}
+// The applied drop follows the trigger, rate-limited (ik_gait_gen.drop_step). Call once per control
+// step, before the observation.
+inline void ikDropStep(IkState &s, float target, float dropMax, float dt) {
+  target = target < 0 ? 0 : (target > dropMax ? dropMax : target);
+  float step = dropMax * dt / IK_DROP_RATE_S, d = target - s.drop;
+  s.drop += d > step ? step : (d < -step ? -step : d);
+}
 // One control step (env.step, action_space "ik"): policy outputs a (tanh, 7 [+ 4 phase shifts if
 // dphiMax > 0]) + command the policy saw -> rate-limited params -> phase / direction [-> shifts]
 // -> foot path -> IK. Output: joint-space action (target - default) / range, unclipped
@@ -374,6 +406,7 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
   float target[IK_NPAR];
   if (feedforward) {
     ikFeedforward(cmd[0], cmd[1], target);
+    target[5] -= IK_DROP_H_REAR * s.drop;
     for (int i = 0; i < IK_NPAR; i++) {
       float ai = a[i] < -1 ? -1 : (a[i] > 1 ? 1 : a[i]);
       float t = target[i] + ai * IK_RES[i];
@@ -427,8 +460,10 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
     ikGaitPath(s.phase + off[k], lon, ver);
 #endif
     float H = k < 2 ? s.params[4] : s.params[5];
-    float x = s.cx[k] + s.params[k] * lon;
-    float h = s.ch[k] - H * ver;
+    float cx, ch;
+    ikCentre(s, k, cx, ch);
+    float x = cx + s.params[k] * lon;
+    float h = ch - H * ver;
     float q1, q2;
     ikTwoLink(x, -h, q1, q2);
     float up = q1 * 57.29577951f - 90.0f, lo = q2 * 57.29577951f + 90.0f;
@@ -450,6 +485,9 @@ inline void buildObsCoreIk(const PolicyCfg &p, const float qMj[4], const float y
   obs[ph + 1] = cosf(2.0f * IK_PI * s.phase);
   int c = ph + 2;
   if (dphiMax > 0) { for (int k = 0; k < 4; k++) obs[ph + 2 + k] = s.dphi[k] / dphiMax; c = ph + 6; }
+#ifdef IK_DROP_MAX_CM
+  obs[c++] = s.drop / IK_DROP_MAX_CM;
+#endif
   obs[c] = cmd[0] / CMD_OBS_SCALE;
   obs[c + 1] = cmd[1] / YAW_OBS_SCALE;
 }

@@ -10,6 +10,7 @@ Policy observation (39), the same vector the firmware builds on the robot (polic
     body quaternion relative to the heading reference (4) | roll/pitch rate (2)
     commanded joint angles, normalised (8) | joint velocities, firmware actuator model (8)
     applied gait parameters, normalised (9) | gait phase sin/cos (2) | applied phase shifts (4)
+    [body height: applied drop / drop_max (1), only with command.drop_max_cm > 0 -> 40 values]
     command [vx / obs_scale, yaw rate / yaw_obs_scale] (2)
 The critic additionally sees privileged state (82 in all): body velocity, paw contacts and
 velocities, swing timing and joint-motion statistics.
@@ -153,7 +154,8 @@ def _quat_multiply(q1, q2):
 
 
 class BittleEnv(Env):
-    """Asymmetric actor-critic env: policy obs 39, critic obs 82, action 13."""
+    """Asymmetric actor-critic env: policy obs 39, critic obs 82, action 13 (40 / 83 with the body
+    height command)."""
 
     def __init__(self, xml_path: str = None, cmd_vx_range=(0.03, 0.20), cmd_resample_s=(2.0, 5.0),
                  cmd_obs_scale: float = 0.1, cmd_schedule=None, cmd_curv_max: float = 2.5,
@@ -161,12 +163,16 @@ class BittleEnv(Env):
                  cmd_vx_back_range=(-0.20, -0.03), cmd_p_back: float = 0.3, cmd_curv_back: bool = True,
                  act_delay_steps: int = 2, joint_vel_obs: str = "firmware",
                  default_pose_deg=None, joint_range_deg=None, ik_param_rate_s: float = 0.3,
-                 ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3, **reward):
-        """cmd_schedule: [(t_s, vx), ...] or [(t_s, vx, curvature), ...] piecewise-constant command
+                 ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3,
+                 cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
+                 cmd_drop_resample_s=(1.0, 4.0), **reward):
+        """cmd_schedule: [(t_s, vx[, curvature[, drop_cm]]), ...] piecewise-constant command
         over episode time instead of random sampling (evaluation, video, export).
         Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
         with probability cmd_p_back vx ~ U(cmd_vx_back_range) (curvature kept if cmd_curv_back);
-        yaw-rate command omega = kappa * vx; the heading reference turns with omega."""
+        yaw-rate command omega = kappa * vx; the heading reference turns with omega.
+        cmd_drop_max_cm > 0: body height command, 0 .. max cm below the default stance, drawn with
+        its own timer; the applied drop is rate-limited (ik_gait_gen.drop_step) and observed."""
         _cfg = {**DEFAULTS["reward"], **reward}
         self._cmd_vx_range = tuple(float(v) for v in cmd_vx_range)
         self._cmd_resample_s = tuple(float(v) for v in cmd_resample_s)
@@ -178,7 +184,12 @@ class BittleEnv(Env):
         self._p_back = float(cmd_p_back)
         self._curv_back = bool(cmd_curv_back)
         if cmd_schedule is not None:
-            sched = sorted((float(e[0]), float(e[1]), float(e[2]) if len(e) > 2 else 0.0) for e in cmd_schedule)
+            sched4 = sorted((float(e[0]), float(e[1]), float(e[2]) if len(e) > 2 else 0.0,
+                             float(e[3]) if len(e) > 3 else 0.0) for e in cmd_schedule)
+            sched = [e[:3] for e in sched4]
+            self._sched_d = jp.array([e[3] for e in sched4])
+            if not all(0.0 <= e[3] <= float(cmd_drop_max_cm) + 1e-6 for e in sched4):
+                raise ValueError(f"cmd_schedule: drop outside 0 .. command.drop_max_cm = {cmd_drop_max_cm}")
             if sched[0][0] > 0.0:
                 raise ValueError("cmd_schedule must start at t = 0")
             self._sched_t = jp.array([t for t, _, _ in sched])
@@ -189,6 +200,10 @@ class BittleEnv(Env):
         else:
             self._sched_t = None
         self._curv_on = self._curv_max > 0.0
+        self._drop_max = float(cmd_drop_max_cm)
+        self._drop_on = self._drop_max > 0.0
+        self._p_drop_zero, self._p_drop_full = float(cmd_p_drop_zero), float(cmd_p_drop_full)
+        self._drop_resample_s = tuple(float(v) for v in cmd_drop_resample_s)
         if xml_path is None:
             xml_path = MODEL_XML
         self.sys = mjcf.load(xml_path)
@@ -245,7 +260,7 @@ class BittleEnv(Env):
     # ------------------------------------------------------------------ sizes
     @property
     def observation_size(self) -> Dict[str, int]:
-        n_pol = 22 + ik_gait_gen.N_PARAMS + 2 + 4 + SIZE_CMD_OBS            # 39
+        n_pol = 22 + ik_gait_gen.N_PARAMS + 2 + 4 + int(self._drop_on) + SIZE_CMD_OBS   # 39 (40 with drop)
         return {"state": n_pol, "privileged_state": n_pol + 43}            # 82
 
     @property
@@ -308,6 +323,48 @@ class BittleEnv(Env):
         timer = jp.where(expired, self._sample_timer(k_t1), timer)
         return cmd_cur, cmd_next, {"cmd": cmd_next, "cmd_timer": timer, "cmd_rng": rng}
 
+    # ------------------------------------------------------------------ body height
+    def _sample_drop(self, key):
+        k_u, k_d = jax.random.split(key)
+        u = jax.random.uniform(k_u, ())
+        d = jax.random.uniform(k_d, (), minval=0.0, maxval=self._drop_max)
+        return jp.where(u < self._p_drop_zero, 0.0, jp.where(u > 1.0 - self._p_drop_full, self._drop_max, d))
+
+    def _sample_drop_timer(self, key):
+        lo, hi = self._drop_resample_s
+        return jax.random.uniform(key, (), minval=lo, maxval=hi)
+
+    def _start_angles(self, drop):
+        """Joint angles [rad] of standing with the body `drop` cm lower (episode start)."""
+        return jp.deg2rad(ik_gait_gen.stance_deg(self._ik_cx, self._ik_ch, drop))
+
+    def _drop_info_reset(self, key):
+        """Episodes also start lowered: the robot can duck, stop, and walk on from the low stance."""
+        k_d, k_t, k_r = jax.random.split(key, 3)
+        if self._sched_t is not None:
+            drop = self._sched_d[0]
+        else:
+            drop = self._sample_drop(k_d)
+        return {"drop": drop, "drop_first": drop, "drop_target": drop, "start_angles": self._start_angles(drop),
+                "drop_timer": self._sample_drop_timer(k_t), "drop_rng": k_r}
+
+    def _drop_command_step(self, info, first, step_counter):
+        """(drop of this step = in the current obs, drop of the next obs, info updates)."""
+        cur = jp.where(first, info["drop_first"], info["drop"])
+        if self._sched_t is not None:
+            idx = jp.clip(jp.searchsorted(self._sched_t, step_counter * self.dt, side="right") - 1,
+                          0, self._sched_t.shape[0] - 1)
+            nxt = ik_gait_gen.drop_step(cur, self._sched_d[idx], self._drop_max, self.dt)
+            return cur, nxt, {"drop": nxt}
+        rng, k_t0, k_t1, k_d = jax.random.split(info["drop_rng"], 4)
+        target = jp.where(first, info["drop_first"], info["drop_target"])
+        timer = jp.where(first, self._sample_drop_timer(k_t0), info["drop_timer"]) - self.dt
+        expired = timer <= 0.0
+        target = jp.where(expired, self._sample_drop(k_d), target)
+        timer = jp.where(expired, self._sample_drop_timer(k_t1), timer)
+        nxt = ik_gait_gen.drop_step(cur, target, self._drop_max, self.dt)
+        return cur, nxt, {"drop": nxt, "drop_target": target, "drop_timer": timer, "drop_rng": rng}
+
     # ------------------------------------------------------------------ reset / step
     def reset(self, rng: jp.ndarray) -> State:
         rng, rng1, rng2, rng3 = jax.random.split(rng, 4)
@@ -315,6 +372,11 @@ class BittleEnv(Env):
         qd = jp.zeros(self.sys.qd_size())
         # default pose + uniform noise +-0.05 rad, base velocity and roll/pitch noise
         init_joint_angles = self._joint_angs_init * self._bound_ang
+        drop_info = {}
+        if self._drop_on:                  # own random key: the draws above / below stay the same
+            drop_info = self._drop_info_reset(jax.random.fold_in(rng, 11))
+            init_joint_angles = drop_info["start_angles"]
+            q = q.at[2].add(-0.01 * drop_info["drop"])
         init_joint_angles = init_joint_angles + jax.random.uniform(rng1, (self._n_joints,), minval=-0.05, maxval=0.05)
         q = q.at[self._joint_qpos_start:self._joint_qpos_start + self._n_joints].set(init_joint_angles)
         base_vel_noise = jax.random.uniform(rng2, (6,), minval=jp.array([-0.1, -0.1, -0.05, -0.2, -0.2, -0.2]),
@@ -334,7 +396,7 @@ class BittleEnv(Env):
         obs = self._get_obs(sim_state, init_joint_angs_norm, self._ik_last(ik_info),
                             swing_ema=jp.full(4, 0.25), t_since=jp.zeros(4), joint_amp=jp.zeros(8),
                             joint_mean=jp.zeros(8), cmd=cmd,
-                            joint_vel=jp.zeros(8) if self._fw_vel_obs else None)
+                            joint_vel=jp.zeros(8) if self._fw_vel_obs else None, drop=drop_info.get("drop"))
         info = {
             "step_counter": jp.array(0, dtype=jp.int32),
             # read by brax PPO (bootstrap_on_timeout); kept 0 as in the baseline training, so
@@ -356,7 +418,8 @@ class BittleEnv(Env):
             "cmd_timer": self._sample_timer(k_t),
             "cmd_rng": cmd_rng,
         }
-        info.update(self._model_info_reset())
+        info.update(drop_info)
+        info.update(self._model_info_reset(drop_info.get("start_angles", self._default_angles)))
         info.update(ik_info)
         zero = jp.array(0.0)
         metrics = {k: zero for k in ("vel_tracking", "yaw_track", "heading", "orientation", "slew", "ik_smooth",
@@ -365,13 +428,13 @@ class BittleEnv(Env):
         metrics["up_z"] = jp.array(1.0)
         return State(sim_state, obs, jp.array(0.0), jp.array(0.0), metrics, info)
 
-    def _model_info_reset(self):
+    def _model_info_reset(self, start_angles):
         """Episode-start state of the dead-time buffer / firmware actuator model."""
         out = {}
         if self._act_delay > 0:
-            out["act_buf"] = jp.tile(self._default_angles, (self._act_delay, 1))
+            out["act_buf"] = jp.tile(start_angles, (self._act_delay, 1))
         if self._fw_vel_obs:
-            out["fw_pos"] = self._default_angles
+            out["fw_pos"] = start_angles
             out["fw_vel"] = jp.zeros(self._n_joints)
         return out
 
@@ -381,6 +444,7 @@ class BittleEnv(Env):
         EpisodeWrapper keeps info['steps'], which is 0 at the first step of an episode."""
         first = state.info.get("steps", jp.array(-1.0)) == 0
         fresh_paw_pos = state.pipeline_state.site_xpos[self._paw_site_ids]
+        start = state.info["start_angles"] if self._drop_on else self._default_angles
         return {
             "air_time": jp.where(first, jp.zeros(4), state.info["air_time"]),
             "prev_paw_pos": jp.where(first, fresh_paw_pos, state.info["prev_paw_pos"]),
@@ -390,7 +454,7 @@ class BittleEnv(Env):
             "joint_var_ema": jp.where(first, jp.zeros(8), state.info["joint_var_ema"]),
             "in_air": jp.where(first, jp.zeros(4), state.info["in_air"]),
             "yaw_ema": jp.where(first, 0.0, state.info["yaw_ema"]),
-            **{k: jp.where(first, v, state.info[k]) for k, v in self._model_info_reset().items()},
+            **{k: jp.where(first, v, state.info[k]) for k, v in self._model_info_reset(start).items()},
         }
 
     def step(self, state: State, action: jp.ndarray) -> State:
@@ -400,20 +464,26 @@ class BittleEnv(Env):
         step_counter = jp.where(first_step, 0, state.info["step_counter"]) + 1
         cmd_cur, cmd_next, cmd_info = self._command_step(state.info, first_step, step_counter)
         target_vx = cmd_cur[0]
+        drop_cur = drop_next = None
+        centre_x, centre_h = self._ik_cx, self._ik_ch
+        if self._drop_on:
+            drop_cur, drop_next, drop_info = self._drop_command_step(state.info, first_step, step_counter)
+            cmd_info = {**cmd_info, **drop_info}
+            centre_x, centre_h = ik_gait_gen.lowered_stance(centre_x, centre_h, drop_cur)
 
         # IK gait: action -> gait parameters (rate-limited) -> phase -> foot path -> 2-link IK
         npar = ik_gait_gen.N_PARAMS
         params_prev = jp.where(first_step, ik_gait_gen.initial_params(), state.info["ik_params"])
         phase_prev = jp.where(first_step, 0.0, state.info["ik_phase"])
         dir_prev = jp.where(first_step, 1.0, state.info["ik_dir"])
-        target = ik_gait_gen.params_ff_residual(target_vx, cmd_cur[1], action[:npar])
+        target = ik_gait_gen.params_ff_residual(target_vx, cmd_cur[1], action[:npar], drop_cur)
         params = ik_gait_gen.rate_limit(params_prev, target, self.dt, self._ik_rate_s)
         phase = jp.mod(phase_prev + self.dt / params[6], 1.0)
         direction = ik_gait_gen.direction_step(dir_prev, params, self.dt)   # footfall order
         dphi_prev = jp.where(first_step, jp.zeros(4), state.info["ik_dphi"])
         dphi = ik_gait_gen.phase_shift_step(dphi_prev, action[npar:], self._ik_dphi, self.dt, self._ik_dphi_rate_s)
         offsets = ik_gait_gen.gait_offsets(direction, params[8]) + dphi
-        joint_angs = jp.deg2rad(ik_gait_gen.joint_deg(phase, params, self._ik_cx, self._ik_ch, offsets))
+        joint_angs = jp.deg2rad(ik_gait_gen.joint_deg(phase, params, centre_x, centre_h, offsets))
         ik_info = {"ik_params": params, "ik_phase": phase, "ik_dir": direction, "ik_dphi": dphi}
         # smoothness of the applied parameters and shifts (normalised to their ranges)
         penalty_ik_smooth = self._fac_ik_smooth * jp.sum(jp.square(
@@ -500,7 +570,8 @@ class BittleEnv(Env):
         obs = self._get_obs(sim_state, joint_angs_norm, self._ik_last(ik_info), air_time=air_time,
                             prev_paw_pos=ep["prev_paw_pos"], swing_ema=swing_ema, t_since=t_since,
                             joint_amp=jp.sqrt(joint_var_ema + 1e-8), contact=contact,
-                            joint_mean=joint_mean_ema, cmd=cmd_next, psi_ref=psi_next, joint_vel=fw_vel)
+                            joint_mean=joint_mean_ema, cmd=cmd_next, psi_ref=psi_next, joint_vel=fw_vel,
+                            drop=drop_next)
 
         new_info = dict(state.info)
         new_info.update({
@@ -567,8 +638,8 @@ class BittleEnv(Env):
 
     def _get_obs(self, sim_state, joint_angs_norm, last_action, air_time=None, prev_paw_pos=None,
                  swing_ema=None, t_since=None, joint_amp=None, contact=None, joint_mean=None, cmd=None,
-                 psi_ref=None, joint_vel=None) -> Dict[str, jp.ndarray]:
-        """Policy observation (39) and privileged critic observation (82)."""
+                 psi_ref=None, joint_vel=None, drop=None) -> Dict[str, jp.ndarray]:
+        """Policy observation (39; 40 with the body height) and privileged critic observation (+ 43)."""
         if air_time is None:
             air_time = jp.zeros(4)
         if prev_paw_pos is None:
@@ -589,6 +660,7 @@ class BittleEnv(Env):
 
         yaw_obs = cmd[1] / self._yaw_obs_scale if self._curv_on else cmd[1]
         policy_obs = jp.concatenate([body_quat, body_angvel_scaled, joint_angs_norm, joint_vel_norm, last_action,
+                                     *([drop[None] / self._drop_max] if self._drop_on else []),
                                      jp.array([cmd[0] / self._cmd_obs_scale, yaw_obs])])
 
         body_linvel = sim_state.cvel[self._body_id, 3:6]
@@ -634,6 +706,8 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_vx_back_range=tuple(c["vx_back_range"] or ()), cmd_p_back=c["p_back"], cmd_curv_back=c["curv_back"],
               act_delay_steps=int(mdl["act_delay_steps"]), joint_vel_obs=mdl["joint_vel_obs"],
               default_pose_deg=pose, joint_range_deg=rng, ik_param_rate_s=mdl["ik_param_rate_s"],
-              ik_phase_shift=float(mdl["ik_phase_shift"]), ik_phase_shift_rate_s=float(mdl["ik_phase_shift_rate_s"]))
+              ik_phase_shift=float(mdl["ik_phase_shift"]), ik_phase_shift_rate_s=float(mdl["ik_phase_shift_rate_s"]),
+              cmd_drop_max_cm=c.get("drop_max_cm", 0.0), cmd_p_drop_zero=c.get("p_drop_zero", 0.35),
+              cmd_p_drop_full=c.get("p_drop_full", 0.2), cmd_drop_resample_s=c.get("drop_resample_s", (1.0, 4.0)))
     kw.update(overrides)
     return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])

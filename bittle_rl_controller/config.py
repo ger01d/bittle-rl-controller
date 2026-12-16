@@ -1,4 +1,5 @@
-"""Run configuration. DEFAULTS is the released baseline (pretrained/bittle_walk, trained with seed 1).
+"""Run configuration. DEFAULTS is the version 1.0 baseline (pretrained/bittle_walk, trained with seed 1);
+configs/bittle_crawl.yaml adds the body height (pretrained/bittle_crawl, the released policy).
 
 A config is a nested dict:
     reward     -- reward weights (env.BittleEnv)
@@ -48,6 +49,12 @@ DEFAULTS = {
         "vx_back_range": [-0.20, -0.03],   # backward speed [m/s]; [] = forward only
         "p_back": 0.3,                 # probability of a backward command
         "curv_back": True,             # curves also when walking backward
+        # Body height (L2 trigger): "drop" = body this much below the default stance. Adds one
+        # policy input (40 instead of 39). 0 = off.
+        "drop_max_cm": 0.0,            # lowest body position [cm below the default stance]
+        "p_drop_zero": 0.35,           # probability of normal height
+        "p_drop_full": 0.2,            # probability of the lowest position; else U(0, drop_max_cm)
+        "drop_resample_s": [1.0, 4.0],  # a new height every U(...) seconds, independent of the speed command
     },
     "model": {
         # Measured servo / robot model (P1S datasheet + fits of step / chirp tests on the robot)

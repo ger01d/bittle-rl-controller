@@ -401,7 +401,7 @@ def cmd_drive(robot, args):
 
 
 def command_args(args):
-    """Command part of the G line: ' <vx> [kappa]', ' S <v0> <v1> <n> <hold>' or
+    """Command part of the G line: ' [H <cm>] <vx> [kappa]', ' S <v0> <v1> <n> <hold>' or
     ' K <vx> <kmax> <hold>' (none = firmware default)."""
     sweep = getattr(args, "sweep", None)
     if sweep:
@@ -419,7 +419,8 @@ def command_args(args):
     if cmd is None:
         return ""
     curv = getattr(args, "curv", 0.0) or 0.0
-    return f" {cmd:.4f}" + (f" {curv:.3f}" if curv else "")
+    drop = getattr(args, "drop", 0.0) or 0.0
+    return (f" H {drop:.2f}" if drop else "") + f" {cmd:.4f}" + (f" {curv:.3f}" if curv else "")
 
 
 def cmd_run(robot, args):
@@ -528,6 +529,8 @@ def main():
                      help="staircase V0 -> V1 in N levels, HOLD s each, then back down")
     run.add_argument("--curv", type=float, default=0.0, metavar="K",
                      help="with --cmd: curvature [1/m], + = left (curve policies only)")
+    run.add_argument("--drop", type=float, default=0.0, metavar="CM",
+                     help="with --cmd: body this much lower [cm] (policies with a body height command)")
     run.add_argument("--curve", type=float, nargs=3, metavar=("V", "KMAX", "HOLD"),
                      help="curve course at speed V: kappa 0, +K/2, +K, 0, -K/2, -K, 0, HOLD s each")
     run.add_argument("--program", type=float, nargs="+", metavar="HOLD_V_K",

@@ -2,7 +2,7 @@
 // A learned walking controller for Petoi Bittle on the BiBoard (ESP32), driven by a PS4 DualShock 4:
 // IMU (MPU6050 DMP or ICM42670 Madgwick) + policy network + IK gait layer (policy_core.h) + servos.
 //   Pairing: hold Share + PS until the light bar flashes fast. Options = stand up and walk,
-//   left stick = speed / curve, Cross = stop. Light bar: blue idle, green walking, red stopped.
+//   left stick = speed / curve, L2 = body height (pull to crouch), Cross = stop. Light bar: blue idle, green walking, red stopped.
 //   USB serial (921600 baud, newline): `?` info, `X` self-test, `c` calibration pose, `C <dof> <deg>` adjust a joint,
 //   `K` save the calibration, `I` IMU calibration. The servos are never switched off.
 // Third-party drivers (ESP32Servo, MPU6050/I2Cdev, ICM42670) are not part of this repository:
@@ -237,6 +237,7 @@ float rampFrom[8];
 // reference yawRef turns with omega every control step (env psi_ref). Until the PS4 controller
 // is connected, the command comes from the G line:
 //   `G <s> <vx> [kappa]`               constant
+//   `G <s> H <cm> <vx> [kappa]`        the same with the body <cm> lower (0 .. IK_DROP_MAX_CM)
 //   `G <s> S <v0> <v1> <n> <hold_s>`   speed staircase, n levels up and back down (straight)
 //   `G <s> K <vx> <kmax> <hold_s>`     curve course: kappa 0, +kmax/2, +kmax, 0, -kmax/2, -kmax, 0
 //   `G <s> P <hold_s> v1 k1 v2 k2 ...` program of up to 12 (v, kappa) segments; v may be negative
@@ -260,6 +261,20 @@ float rampFrom[8];
 #endif
 #define CMD_VX_BACK_MAX -0.03
 #define YAW_REF_MAX_ERR_DEG 15.0  // anti-wind-up: reference at most this far from the IMU heading
+// Body height (policies with IK_DROP_MAX_CM): the applied drop ikState.drop follows dropRequested.
+// The top speeds shrink linearly with the drop, from the values above to the *_LOW values at
+// full drop (what the policy reaches there, set at export).
+#ifdef IK_DROP_MAX_CM
+#define DROP_MAX_CM IK_DROP_MAX_CM
+#else
+#define DROP_MAX_CM 0.0f
+#endif
+#ifndef POLICY_CMD_VX_MAX_LOW
+#define POLICY_CMD_VX_MAX_LOW CMD_VX_MAX
+#endif
+#ifndef POLICY_CMD_VX_BACK_MAX_LOW
+#define POLICY_CMD_VX_BACK_MAX_LOW (-(CMD_VX_BACK_MIN))
+#endif
 #define CMD_CURV_BACK 1           // 1: curves also backward; 0: kappa forced to 0 backward
 #define CMD_MAX_SEGMENTS 31
 #define STAND_RAMP_MS 500         // policy pose -> default stance when the command drops to ~0
@@ -270,6 +285,7 @@ unsigned long cmdHoldMs = 0;
 float cmdNow[2] = {0, 0};          // command in the obs [vx m/s, yaw rate]
 float cmdRequested = -1.0f;        // last requested speed / curvature (for change messages)
 float cmdRequestedK = 0.0f;
+float dropRequested = 0.0f;        // requested body drop [cm]
 bool gStanding = false;            // dead zone: stance hold, policy paused
 unsigned long gStandStart = 0;
 float standFrom[8];
@@ -281,13 +297,14 @@ int requestedSegment(unsigned long tRunMs) {
   return (int)k;
 }
 
-// "G <s> [vx]" or "G <s> S <v0> <v1> <n> <hold_s>". Returns an error text or nullptr.
+// "G <s> [vx]" or "G <s> H <cm> <vx> [kappa]" or "G <s> S <v0> <v1> <n> <hold_s>". Returns an error text or nullptr.
 const char *parseCommandProfile(const String &args) {
   char buf[200];
   args.toCharArray(buf, sizeof(buf));
   char *tok[32]; int nt = 0;
   for (char *t = strtok(buf, " \t\r"); t && nt < 32; t = strtok(nullptr, " \t\r")) tok[nt++] = t;
   cmdNSeg = 1; cmdHoldMs = 0; cmdSegV[0] = CMD_DEFAULT; cmdSegK[0] = 0;
+  dropRequested = 0.0f;
   for (int k = 0; k < CMD_MAX_SEGMENTS; k++) cmdSegK[k] = 0;
   if (nt <= 1) return nullptr;
   if ((tok[1][0] == 'P' || tok[1][0] == 'p') && tok[1][1] == 0) {
@@ -319,6 +336,15 @@ const char *parseCommandProfile(const String &args) {
     for (int k = 0; k < n - 1; k++) cmdSegV[n + k] = cmdSegV[n - 2 - k];
     cmdNSeg = 2 * n - 1;
     cmdHoldMs = (unsigned long)(hold * 1000.0f);
+    return nullptr;
+  }
+  if ((tok[1][0] == 'H' || tok[1][0] == 'h') && tok[1][1] == 0) {
+    if (nt < 4 || nt > 5) return "low walk needs: G <s> H <cm> <vx> [kappa]";
+    float cm = atof(tok[2]);
+    if (cm < 0.0f || cm > DROP_MAX_CM) return "low walk: height outside this policy's range";
+    dropRequested = cm;
+    cmdSegV[0] = atof(tok[3]);
+    if (nt == 5) cmdSegK[0] = atof(tok[4]);
     return nullptr;
   }
   cmdSegV[0] = atof(tok[1]);
@@ -356,7 +382,8 @@ float imu_gyro_dps[3] = {0, 0, 0};
 // Pairing: hold Share + PS on the controller until the light bar flashes fast; Bittle accepts
 // new controllers while none is connected. Bluepad32 keeps the pairing; afterwards PS connects.
 //   Options = start a gamepad session (upright check, ramp, hold, policy); Cross = stop (park).
-//   Left stick = (vx, kappa) via padToCommand (pad_map.h), read every 20 ms control step.
+//   Left stick = (vx, kappa) via padToCommand, L2 = body height via padToDrop (pad_map.h), read
+//   every 20 ms control step; L2 also works while standing.
 //   Light bar: blue idle, green walking, red stopped / refused.
 ControllerPtr pad = nullptr;
 volatile bool padLost = false;       // set by the disconnect callback
@@ -411,12 +438,30 @@ void policyInference(const float obs[POLICY_OBS_SIZE], float action[PC_ACT]) {
 #endif
 }
 
-// Episode start state of the policy (sim reset): zero actions, IK standing parameters.
-void resetPolicyState() {
-  for (int i = 0; i < PC_ACT; i++) { lastAction[i] = 0; actionVelNorm[i] = 0; }
-#ifdef POLICY_IK
-  ikReset(ikState, pol);
-#endif
+// Top speeds at the applied body height [m/s, both > 0].
+float speedAtHeight(float vNormal, float vLow) {
+  if (DROP_MAX_CM <= 0.0f) return vNormal;
+  return vNormal + (vLow - vNormal) * ikState.drop / DROP_MAX_CM;
+}
+float vxFwdMax() { return speedAtHeight(CMD_VX_MAX, POLICY_CMD_VX_MAX_LOW); }
+float vxBackMax() { return speedAtHeight(-(CMD_VX_BACK_MIN), POLICY_CMD_VX_BACK_MAX_LOW); }
+
+// Stance at the applied body height [deg]; the default stance without a drop.
+void stanceDeg(float deg[8]) {
+  if (DROP_MAX_CM > 0.0f) ikStanceDeg(ikState, deg);
+  else for (int i = 0; i < 8; i++) deg[i] = DEFAULT_ANGLES_DEG[i];
+}
+
+// Episode start state of the policy (sim reset): standing still at the given body height.
+void resetPolicyState(float drop) {
+  float deg[8];
+  ikReset(ikState, pol, drop);
+  stanceDeg(deg);
+  simActuator.reset(deg);
+  for (int i = 0; i < PC_ACT; i++) {
+    lastAction[i] = (deg[i] - DEFAULT_ANGLES_DEG[i]) / JOINT_RANGE_DEG[i];
+    actionVelNorm[i] = 0;
+  }
 }
 
 // IMU -> MuJoCo body axes (x forward, y left, z up): orientation and body-frame gyro [rad/s].
@@ -1182,8 +1227,9 @@ void processSerialFrom(Stream &port) {
       if (!pad) { port.println("PAD none (pair: Share + PS on the controller)"); break; }
       float v, k;
       padToCommand(pad->axisX(), pad->axisY(), v, k);
-      port.printf("PAD %s x %ld y %ld options %d cross %d -> v %+.4f kappa %+.2f\n", pad->getModelName().c_str(),
-                  (long)pad->axisX(), (long)pad->axisY(), pad->miscStart() ? 1 : 0, pad->a() ? 1 : 0, v, k);
+      port.printf("PAD %s x %ld y %ld options %d cross %d -> v %+.4f kappa %+.2f | L2 %ld -> body -%.2f cm\n",
+                  pad->getModelName().c_str(), (long)pad->axisX(), (long)pad->axisY(), pad->miscStart() ? 1 : 0,
+                  pad->a() ? 1 : 0, v, k, (long)pad->brake(), padToDrop(pad->brake()) * DROP_MAX_CM);
       break;
     }
 
@@ -1387,6 +1433,7 @@ void startGamepadSession() {
     return;
   }
   cmdNSeg = 1; cmdHoldMs = 0; cmdSegV[0] = 0.0f; cmdSegK[0] = 0.0f;   // unused: stick commands
+  dropRequested = 0.0f;
   gRunLimitMs = PAD_RUN_LIMIT_S * 1000UL;
   gPadSession = true;
   autonomousMode = true;
@@ -1450,8 +1497,7 @@ void loop() {
         if (now - gPhaseStart >= G_HOLD_MS) {
           // Same start state as a sim episode: default pose, zero actions, heading = 0.
           captureYawRef();
-          simActuator.reset();
-          resetPolicyState();
+          resetPolicyState(0.0f);
           gPhase = G_RUN;
           gPhaseStart = now;
           gStanding = false;
@@ -1468,7 +1514,9 @@ void loop() {
       // 0) Joystick command (emulated: constant, sweep or course). Dead zone -> stance hold.
       int seg = requestedSegment(now - gPhaseStart);
       float vReq = cmdSegV[seg], kReq = cmdSegK[seg];
-      if (gPadSession && pad) padToCommand(pad->axisX(), pad->axisY(), vReq, kReq);   // live stick
+      if (gPadSession && pad) dropRequested = padToDrop(pad->brake()) * DROP_MAX_CM;   // L2: body height
+      if (DROP_MAX_CM > 0.0f) ikDropStep(ikState, dropRequested, DROP_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
+      if (gPadSession && pad) padToCommand(pad->axisX(), pad->axisY(), vReq, kReq, vxFwdMax(), vxBackMax());   // live stick
       if (vReq != cmdRequested || kReq != cmdRequestedK) {
         cmdRequested = vReq; cmdRequestedK = kReq;
         activeSerial->printf("CMD %.4f m/s kappa %+.2f 1/m (t %.1f s)\n", vReq, kReq, (now - gPhaseStart) / 1000.0f);
@@ -1485,19 +1533,20 @@ void loop() {
         float frac = (now - gStandStart) / (float)STAND_RAMP_MS;
         if (frac > 1.0f) frac = 1.0f;
         float sm = frac * frac * (3.0f - 2.0f * frac);
+        float stance[8];
+        stanceDeg(stance);                   // follows the body height, also while standing
         for (int i = 0; i < WALKING_DOF; i++)
-          setServoRaw(SERVO_MAP[i], standFrom[i] + (DEFAULT_ANGLES_DEG[i] - standFrom[i]) * sm);
+          setServoRaw(SERVO_MAP[i], standFrom[i] + (stance[i] - standFrom[i]) * sm);
         if (fabsf(vReq) < CMD_DEADZONE || frac < 1.0f) return;   // stay until the stance is reached
         // Resume walking from the stance exactly like a sim episode start: the current heading
         // becomes the new reference (like psi_ref = 0 at an episode start).
         gStanding = false;
         captureYawRef();
-        simActuator.reset();
-        resetPolicyState();
+        resetPolicyState(ikState.drop);
         activeSerial->println("WALK");
       }
-      if (vReq > 0) cmdNow[0] = vReq < CMD_VX_MIN ? CMD_VX_MIN : (vReq > CMD_VX_MAX ? CMD_VX_MAX : vReq);
-      else cmdNow[0] = vReq > CMD_VX_BACK_MAX ? CMD_VX_BACK_MAX : (vReq < CMD_VX_BACK_MIN ? CMD_VX_BACK_MIN : vReq);
+      if (vReq > 0) cmdNow[0] = vReq < CMD_VX_MIN ? CMD_VX_MIN : (vReq > vxFwdMax() ? vxFwdMax() : vReq);
+      else cmdNow[0] = vReq > CMD_VX_BACK_MAX ? CMD_VX_BACK_MAX : (vReq < -vxBackMax() ? -vxBackMax() : vReq);
       float kap = kReq < -CMD_CURV_MAX ? -CMD_CURV_MAX : (kReq > CMD_CURV_MAX ? CMD_CURV_MAX : kReq);
       if (cmdNow[0] < 0 && !CMD_CURV_BACK) kap = 0.0f;   // backward curves not trained yet
       cmdNow[1] = kap * cmdNow[0];                     // yaw rate [rad/s]

@@ -187,11 +187,20 @@ PAD_VX_BACK_MAX = 0.05
 PAD_CURV_MAX = 2.5
 
 
+PAD_TRIGGER_FULL = 1000.0       # L2 (Bluepad32 brake(), 0..1023)
+PAD_TRIGGER_DEADZONE = 0.05
+
+
 def _pad_rescale(a, dz):
     m = abs(a)
     if m < dz:
         return 0.0
     return float(np.sign(a)) * min((m - dz) / (1.0 - dz), 1.0)
+
+
+def gamepad_drop(brake):
+    """Raw Bluepad32 L2 trigger -> body height command, 0 released .. 1 lowest (pad_map.h padToDrop)."""
+    return _pad_rescale(max(brake, 0) / PAD_TRIGGER_FULL, PAD_TRIGGER_DEADZONE)
 
 
 def gamepad_command(ax, ay):

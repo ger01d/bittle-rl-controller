@@ -17,6 +17,9 @@ Gait parameters (order of the policy's first 9 outputs):
   s                        swing fraction                  0.2 .. 0.5
   lam                      rear lag: 0.25 = lateral-sequence walk .. 0.5 = trot (no pace: an
                            8-DOF Bittle cannot balance on the two legs of one side)
+Body height: `drop` [cm] lowers the body below the default stance (lowered_stance): the stance
+height shrinks, the paws move forward and the rear swing gets flatter, which keeps the shoulders
+and hips inside their limits.
 The policy output is a correction around a feed-forward gait for the command
 (params_ff_residual); all parameters are rate-limited.
 
@@ -52,6 +55,11 @@ KAPPA_PIVOT = 4.5           # [1/m] curvature with the inner legs standing (r = 
 FF_T = 1.5                  # the original cycle [s]; shorter only when the outer step would exceed FF_L_OUT_MAX
 FF_L_OUT_MAX = 3.5          # the original step length [cm]
 FF_H = (0.5, 2.0)           # the original swing heights front / rear [cm]
+
+# Lowered body, per cm of drop (scanned in the sim at 1 and 2 cm: least clipping, best speed)
+DROP_SHIFT = (1.0, 0.25)    # paws forward, front / rear [cm/cm]
+DROP_H_REAR = 0.25          # rear swing height smaller by [cm/cm]
+DROP_RATE_S = 0.3           # time for the full drop range [s]
 
 
 def direction_target(params):
@@ -123,6 +131,25 @@ def stance_centres(pose_deg):
     return np.array(xs, np.float32), np.array(hs, np.float32)
 
 
+def lowered_stance(centre_x, centre_h, drop):
+    """Stance centres (4 legs, LF RF LB RB) with the body `drop` cm lower."""
+    shift = jp.asarray([DROP_SHIFT[0]] * 2 + [DROP_SHIFT[1]] * 2, dtype=jp.float32)
+    return centre_x + drop * shift, centre_h - drop
+
+
+def stance_deg(centre_x, centre_h, drop):
+    """Joint angles [deg], env order, of standing with the body `drop` cm lower."""
+    x, h = lowered_stance(centre_x, centre_h, drop)
+    q1, q2 = ik_2link(x, -h)
+    return jp.stack([jp.degrees(q1) - 90.0, jp.degrees(q2) + 90.0], axis=-1).reshape(8)
+
+
+def drop_step(prev, target, drop_max, dt):
+    """The applied drop follows its target, full range in DROP_RATE_S."""
+    step = drop_max * dt / DROP_RATE_S
+    return prev + jp.clip(target - prev, -step, step)
+
+
 def joint_deg(phase, params, centre_x, centre_h, offsets):
     """Global phase (cycles), the 9 gait parameters, leg offsets -> 8 joint angles [deg], env order."""
     p = phase + jp.asarray(offsets)
@@ -166,11 +193,11 @@ def initial_params():
     return jp.array([0.0] * 6 + [T_INIT, S_FF, LAM_FF], dtype=jp.float32)
 
 
-def feedforward_params(v_cmd, yaw_cmd):
+def feedforward_params(v_cmd, yaw_cmd, drop=None):
     """Commanded speed [m/s] and yaw rate [rad/s] -> the original gait as 9 parameters.
     Curvature kappa = yaw / v (+ = left); the inner side steps r times as far as the outer. The
     cycle stays FF_T unless the outer step would exceed FF_L_OUT_MAX, then it gets shorter
-    (down to T_MIN)."""
+    (down to T_MIN). drop [cm]: lowered body, flatter rear swing."""
     av = jp.abs(v_cmd)
     sgn = jp.where(v_cmd < 0, -1.0, 1.0)
     kappa = jp.where(av > 1e-4, yaw_cmd / jp.where(av > 1e-4, v_cmd, 1.0), 0.0)
@@ -182,14 +209,15 @@ def feedforward_params(v_cmd, yaw_cmd):
     left = jp.where(kappa > 0, inner, outer)
     right = jp.where(kappa > 0, outer, inner)
     L = sgn * jp.stack([left, right, left, right])
-    rest = jp.stack([jp.asarray(FF_H[0]), jp.asarray(FF_H[1]), T, jp.asarray(S_FF), jp.asarray(LAM_FF)])
+    h_rear = jp.asarray(FF_H[1]) if drop is None else FF_H[1] - DROP_H_REAR * drop
+    rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(LAM_FF)])
     return jp.concatenate([L, rest]).astype(jp.float32)
 
 
-def params_ff_residual(v_cmd, yaw_cmd, a):
+def params_ff_residual(v_cmd, yaw_cmd, a, drop=None):
     """Feed-forward + policy correction a in [-1, 1]^9: L, H, s, lam additive (* RESIDUAL),
     T relative (T_ff * (1 + 0.3 a)), clipped to PARAM_LO .. PARAM_HI."""
-    ff = feedforward_params(v_cmd, yaw_cmd)
+    ff = feedforward_params(v_cmd, yaw_cmd, drop)
     a = jp.clip(a, -1.0, 1.0)
     p = ff + a * jp.asarray(RESIDUAL)
     p = p.at[6].set(ff[6] * (1.0 + a[6] * RESIDUAL[6]))

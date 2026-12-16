@@ -7,13 +7,19 @@ driven with a PS4 DualShock 4. A small neural network runs on Bittle's own BiBoa
 * forward up to 0.20 m/s, backward up to 0.10 m/s;
 * curves down to a 0.4 m radius, in both directions;
 * the speed follows the stick;
+* **crawling:** the L2 trigger lowers the body by up to 2 cm, while walking, turning or standing;
 * no PC needed while it walks.
 
 | On the robot (DualShock) | In the simulation (same policy) |
 |:---:|:---:|
 | <img src="docs/media/bittle-rl-controller.gif" alt="Bittle walking with the DualShock" width="400"> | <img src="docs/media/bittle-sim.gif" alt="The same policy in the MuJoCo simulation: 0.20 m/s forward, curves, backward" width="400"> |
 
-*Simulation: 0.20 m/s forward, curves left and right at 0.15 m/s, then backward 0.10 m/s straight and in a curve.*
+*Simulation: 0.20 m/s forward, curves left and right at 0.15 m/s, then backward 0.10 m/s straight and in a curve.
+Both show version 1.0.*
+
+**New in 1.1: crawling.** Pull L2 and Bittle ducks, to get under obstacles. The height follows the trigger:
+
+<img src="docs/media/bittle-crawl-sim.gif" alt="Simulation: the body goes down and up with the L2 trigger while Bittle walks" width="400">
 
 The network was trained in simulation (MuJoCo / Brax) with reinforcement learning. It doesn't
 move the joints directly: it steers a classic inverse-kinematics gait. That keeps the walk clean
@@ -80,7 +86,7 @@ pip install -r requirements.txt
 **Or with arduino-cli** (Linux / macOS): `firmware/flash_dualshock.sh /dev/ttyACM0`
 
 **Check:** open the Serial Monitor (921600 baud, newline) and send `X`. You should get
-`SELFTEST bittle_walk ... PASS`. With the Python packages installed, `python tools/robot.py info`
+`SELFTEST bittle_crawl ... PASS`. With the Python packages installed, `python tools/robot.py info`
 does the same.
 
 Your servo calibration stays when you switch between this firmware and Petoi's OpenCat firmware.
@@ -121,7 +127,10 @@ The firmware never switches the servos off: they hold their pose until you switc
    * up/down = speed forward/backward;
    * left/right = curve.
    * Centre = stand still.
-5. **Cross:** stop. Bittle parks in the calibration pose.
+5. **L2:** body height. Released = normal, fully pulled = 2 cm lower, and everything in between.
+   It works while walking and while standing. Release it only when Bittle is clear of the
+   obstacle: the body pushes up.
+6. **Cross:** stop. Bittle parks in the calibration pose.
 
 The light bar shows blue = connected, green = walking, red = stopped.
 
@@ -131,13 +140,13 @@ A session ends after 10 minutes, when the controller disconnects, or when the ba
 
 ```mermaid
 flowchart LR
-    PAD["DualShock<br/>speed v, curvature κ"] --> OBS
+    PAD["DualShock<br/>speed v, curvature κ,<br/>body height h (L2)"] --> OBS
     IMU["IMU<br/>orientation, roll/pitch rate"] --> OBS
     JNT["joint targets +<br/>servo model velocities"] --> OBS
     GST["gait state<br/>parameters, phase, shifts"] --> OBS
-    OBS["39 inputs"] --> MLP["MLP<br/>128-64-32"]
+    OBS["40 inputs"] --> MLP["MLP<br/>128-64-32"]
     MLP --> OUT["13 outputs:<br/>step length ×4, swing height ×2,<br/>cycle time, swing fraction,<br/>rear lag, phase shift ×4"]
-    PAD --> FF["feed-forward gait<br/>for v and κ"]
+    PAD --> FF["feed-forward gait<br/>for v, κ and h"]
     FF --> ADD(("+"))
     OUT --> ADD
     ADD --> RL["rate limits"] --> OSC["phase<br/>oscillator"] --> PATH["foot path<br/>per leg"] --> IK["2-link IK"] --> SRV["8 servos<br/>50 Hz"]
@@ -147,6 +156,8 @@ flowchart LR
   speed and curve) produces a foot path for each leg. Inverse kinematics turns it into joint
   angles. The kinematic model and the original gait come from
   [kinematic-model-opencat](https://github.com/ger01d/kinematic-model-opencat).
+* **Body height:** L2 goes straight into the inverse kinematics. The stance gets lower and the
+  paws move a little forward. The network sees the height and adapts the gait.
 * **The network corrects this gait.** Its 13 outputs adjust:
   * the step length of each leg;
   * the front and rear swing heights;
@@ -175,12 +186,13 @@ account. A full run is 60 M steps, about 10 minutes on an L40S / A100.
 
 ```bash
 # local GPU
-python -m bittle_rl_controller.train --config configs/bittle_walk.yaml --run-name my_walk
+python -m bittle_rl_controller.train --config configs/bittle_crawl.yaml --run-name my_walk
 # or on a Modal cloud GPU (results are copied to runs/my_walk)
-modal run modal_train/train_modal.py --config configs/bittle_walk.yaml --run-name my_walk
+modal run modal_train/train_modal.py --config configs/bittle_crawl.yaml --run-name my_walk
 ```
 
-Change settings in a copy of `configs/bittle_walk.yaml`, or on the command line, for example:
+`bittle_crawl.yaml` is the released version with the body height. `bittle_walk.yaml` is version 1.0,
+which always walks at normal height. Change settings in a copy, or on the command line, for example:
 
 ```bash
 --set command.vx_range=[0.03,0.15]   # slower forward top speed
@@ -195,7 +207,8 @@ All settings are listed with comments in `bittle_rl_controller/config.py`.
 
 ```bash
 python -m bittle_rl_controller.evaluate --run runs/my_walk --video my_walk.mp4   # or --viewer
-python -m bittle_rl_controller.evaluate --run pretrained/bittle_walk --cmd -0.10 --curv 2.5
+python -m bittle_rl_controller.evaluate --run pretrained/bittle_crawl --cmd -0.10 --curv 2.5
+python -m bittle_rl_controller.evaluate --run pretrained/bittle_crawl --viewer --program 4 0.10 0 0.10 0 0.10 0 --drop 0 1 2
 ```
 
 **Put it on Bittle:** export the policy into the DualShock firmware and flash again. The

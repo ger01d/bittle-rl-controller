@@ -42,6 +42,11 @@ int main(int argc, char **argv) {
     }
     return 0;
   }
+  if (strcmp(argv[1], "drop") == 0) {
+    long b;                                  // stdin: raw L2 values -> stdout 0..1
+    while (scanf("%ld", &b) == 1) printf("%.7f\n", padToDrop((int32_t)b));
+    return 0;
+  }
   if (strcmp(argv[1], "yawlimit") == 0) {
     // stdin lines "psi_ref psi_imu max_err" [rad] -> stdout limited psi_ref [rad]
     float pr, pi_, me;
@@ -81,6 +86,15 @@ int main(int argc, char **argv) {
     IkState ik;
     ikReset(ik, pol);
     float cmdCur[2], a[PC_NOUT], q[4], wb[3], cmdNext[2], jact[PC_ACT];
+#ifdef IK_DROP_MAX_CM
+    // + "drop_0" after the first line: the body height at the start; every step line ends with the
+    // height target (here: the env's next applied drop, so the firmware's rate limit must allow it)
+    float drop0, dropTarget, stance[PC_ACT];
+    if (scanf("%f", &drop0) != 1) return 3;
+    ikReset(ik, pol, drop0);
+    ikStanceDeg(ik, stance);
+    sim.reset(stance);
+#endif
     while (true) {
       int n = scanf("%f %f", &cmdCur[0], &cmdCur[1]);
       for (int k = 0; k < PC_NOUT; k++) n += scanf("%f", &a[k]);
@@ -88,6 +102,9 @@ int main(int argc, char **argv) {
       for (int k = 0; k < 3; k++) n += scanf("%f", &wb[k]);
       n += scanf("%f %f", &cmdNext[0], &cmdNext[1]);
       if (n != 2 + PC_NOUT + 4 + 3 + 2) break;
+#ifdef IK_DROP_MAX_CM
+      if (scanf("%f", &dropTarget) != 1) break;
+#endif
       ikStep(ik, pol, a, cmdCur, ff != 0, rateS, jact, dphiMax, dphiRate);
       float deg[PC_ACT];
       actionToTargets(pol, jact, deg);
@@ -95,6 +112,9 @@ int main(int argc, char **argv) {
       quatYawStep(yawRef, omegaPrev, pol.dt * pol.nFrames);
       omegaPrev = cmdNext[1];
       float obs[64], out[PC_NOUT];
+#ifdef IK_DROP_MAX_CM
+      ikDropStep(ik, dropTarget, IK_DROP_MAX_CM, pol.dt * pol.nFrames);
+#endif
       buildObsCoreIk(pol, q, yawRef, wb, jact, sim, ik, cmdNext, obs, dphiMax);
       mlpForward(pol, obs, out);
       for (int k = 0; k < PC_ACT; k++) printf("%.9g ", jact[k]);

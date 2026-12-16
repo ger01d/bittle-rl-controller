@@ -1,4 +1,4 @@
-# The released baseline (pretrained/bittle_walk was trained with this config and ppo.seed 1).
+# Version 1.0: walking at normal height (pretrained/bittle_walk was trained with this config and ppo.seed 1).
 # Every value lives in bittle_rl_controller/config.py (DEFAULTS); this file only names the most
 # useful ones. A variant: copy this file (or `extends: bittle_walk.yaml`) and change what you need.
 description: "bittle_walk: forward 0.03-0.20 m/s, backward 0.03-0.20 m/s, curves R >= 0.4 m"
