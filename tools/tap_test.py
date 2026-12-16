@@ -30,7 +30,10 @@ def record(args):
         print("attitude, nothing moved: %+.1f/%+.1f" % T.imu_attitude(link))
     else:
         b = L.RealBittle(link)                    # slowly into the walking stance, then hold
-        print("standing, roll/pitch %+.1f/%+.1f" % b.attitude())
+        if args.straight:
+            b.move(L.EXTENDED, 4.0)
+            b.wait(2.0)
+        print("standing%s, roll/pitch %+.1f/%+.1f" % ((" on straight legs" if args.straight else "",) + tuple(b.attitude())))
     rows, t0, n = [], time.time(), 0               # one tap per request: longer answers get lost on Bluetooth
     while n < args.taps and time.time() - t0 < args.timeout:
         link.send("Y 1 %d\n" % max(5, int(args.timeout - (time.time() - t0))))
@@ -93,6 +96,24 @@ def analyse(rows):
     return out
 
 
+def vertical(rows):
+    """Up-and-down movement after a tap from above, from the accelerometer -> one dict per tap."""
+    out = []
+    for k in np.unique(rows[:, 0]):
+        d = rows[rows[:, 0] == k]
+        a = (d[:, 7] - np.median(d[:35, 7])) * 9.81
+        f, z, n, calm = swing(d[:, 1] / 1e6, a)
+        g = np.abs(d[:, 2:4] - np.median(d[:35, 2:4], 0)).max()
+        out.append({"tap": int(k), "peak": np.abs(a).max(), "hz": f, "zeta": z, "half_swings": n, "calm_ms": 1000 * calm, "turn": g})
+    return out
+
+
+def show_vertical(rows):
+    print(" tap   jolt up/down   swings per second   damping ratio   half swings   calm after   turned (off-centre)")
+    for r in vertical(rows):
+        print(f"  {r['tap']:d}    {r['peak']:5.1f} m/s2    {r['hz']:8.1f}          {r['zeta']:6.2f}         {r['half_swings']:3d}        {r['calm_ms']:5.0f} ms     {r['turn']:4.0f} deg/s")
+
+
 def show(rows):
     print(" tap  moved in  hit from   strength   swings per second   damping ratio   half swings   calm after")
     for r in analyse(rows):
@@ -105,6 +126,8 @@ def main():
     p.add_argument("--bt-mac")
     p.add_argument("--port", default="/dev/ttyACM0")
     p.add_argument("--stay", action="store_true", help="Bittle already stands: do not move it")
+    p.add_argument("--straight", action="store_true", help="stand on straight legs")
+    p.add_argument("--above", action="store_true", help="taps from above: evaluate the up-and-down movement")
     p.add_argument("--taps", type=int, default=8)
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--out", default="runs/taps.csv")
@@ -112,7 +135,7 @@ def main():
     a = p.parse_args()
     if not a.show:
         record(a)
-    show(np.loadtxt(a.show or a.out, delimiter=",", skiprows=1, ndmin=2))
+    (show_vertical if a.above else show)(np.loadtxt(a.show or a.out, delimiter=",", skiprows=1, ndmin=2))
 
 
 if __name__ == "__main__":

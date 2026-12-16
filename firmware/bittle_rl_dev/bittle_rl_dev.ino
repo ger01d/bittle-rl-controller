@@ -1287,7 +1287,7 @@ void processSerialFrom(Stream &port) {
       static Sample ring[PRE];
       Sample *tap[8] = {nullptr};
       int got = 0, nRing = 0, fill = -1, quiet = 0;
-      float last[6] = {0};
+      float last[6] = {0}, rest[3] = {0, 0, 1};           // acceleration while standing still [g]
       unsigned long t0 = millis(), tPrev = micros();
       port.printf("Y READY %d taps, %d s\n", nTaps, tmo);
       while (!port.available() && got < nTaps && millis() - t0 < (unsigned long)tmo * 1000UL) {
@@ -1308,8 +1308,12 @@ void processSerialFrom(Stream &port) {
         if (nRing < PRE) ring[nRing++] = s;
         else { memmove(ring, ring + 1, sizeof(Sample) * (PRE - 1)); ring[PRE - 1] = s; }
         float g = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        if (quiet < PRE) { quiet = g < 4.0f ? quiet + 1 : 0; continue; }            // calm before the next tap
-        if (g > 10.0f && nRing == PRE) {
+        float jolt = 0;                                   // a tap from above does not turn the body, it only jolts it
+        for (int i = 0; i < 3; i++) jolt += (v[3 + i] - rest[i]) * (v[3 + i] - rest[i]);
+        jolt = sqrtf(jolt);
+        if (g < 4.0f) for (int i = 0; i < 3; i++) rest[i] += 0.05f * (v[3 + i] - rest[i]);
+        if (quiet < PRE) { quiet = g < 4.0f && jolt < 0.06f ? quiet + 1 : 0; continue; }   // calm before the next tap
+        if ((g > 10.0f || jolt > 0.12f) && nRing == PRE) {
           tap[got] = (Sample *)malloc(sizeof(Sample) * LEN);
           if (!tap[got]) { port.println("Y ERR memory"); break; }
           memcpy(tap[got], ring, sizeof(Sample) * PRE);
