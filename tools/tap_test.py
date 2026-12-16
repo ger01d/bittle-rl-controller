@@ -23,8 +23,14 @@ def record(args):
     import lift_diagonals as L
     import robot as T
     link = T.open_robot(args)
-    b = L.RealBittle(link)                        # slowly into the walking stance, then hold
-    print("standing, roll/pitch %+.1f/%+.1f" % b.attitude())
+    link.send("\n")                               # ends a recording that is still waiting
+    time.sleep(0.5)
+    list(link.lines_for(0.5))
+    if args.stay:
+        print("attitude, nothing moved: %+.1f/%+.1f" % T.imu_attitude(link))
+    else:
+        b = L.RealBittle(link)                    # slowly into the walking stance, then hold
+        print("standing, roll/pitch %+.1f/%+.1f" % b.attitude())
     rows, t0, n = [], time.time(), 0               # one tap per request: longer answers get lost on Bluetooth
     while n < args.taps and time.time() - t0 < args.timeout:
         link.send("Y 1 %d\n" % max(5, int(args.timeout - (time.time() - t0))))
@@ -98,6 +104,7 @@ def main():
     p.add_argument("--bt", action="store_true")
     p.add_argument("--bt-mac")
     p.add_argument("--port", default="/dev/ttyACM0")
+    p.add_argument("--stay", action="store_true", help="Bittle already stands: do not move it")
     p.add_argument("--taps", type=int, default=8)
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--out", default="runs/taps.csv")
