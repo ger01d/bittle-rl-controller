@@ -16,6 +16,7 @@ shows what the recordings can tell apart.
 """
 import argparse
 import csv
+import json
 import os
 import subprocess
 import sys
@@ -38,10 +39,10 @@ PARAMS = {
     "height": (0.0, -5.0, 20.0, "mm up"),
     "imu": (0.0, -4.0, 4.0, "deg"), "slope_x": (0.0, -2.0, 2.0, "deg"), "slope_y": (0.0, -2.0, 2.0, "deg"),
     "upper_R": (0.0, -4.0, 4.0, "deg"), "lower_R": (0.0, -4.0, 4.0, "deg"),
-    **{f"servo_{n}": (0.0, -3.0, 3.0, "deg") for n in SERVOS}, "grip": (1.0, 0.5, 2.5, "x"), "filter": (1.0, 0.0, 1.0, ""),
+    **{f"servo_{n}": (0.0, -3.0, 3.0, "deg") for n in SERVOS}, "friction": (1.0, 0.5, 2.5, ""), "filter": (1.0, 0.0, 1.0, ""),
 }
 ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R",
-         *(f"servo_{n}" for n in SERVOS), "grip", "filter")
+         *(f"servo_{n}" for n in SERVOS), "friction", "filter")
 
 
 class Simulator:
@@ -64,13 +65,14 @@ class Simulator:
         self.exe = os.path.join(self.dir, "fit_sim")
         subprocess.run(["g++", "-O2", "-std=c++17", *defs, f"-I{mj}/include", "-o", self.exe,
                         os.path.join(ROOT, "tools", "fit_sim.cpp"), lib, f"-Wl,-rpath,{mj}"], check=True)
-        base = os.path.join(run_dir, "snapshot", "bittle.xml")
+        with open(os.path.join(run_dir, "config.json")) as f:
+            model = json.load(f)["model"]
         self.xml = {}
         for flex in (0, 1):                # the passive joints exist only where they are used
             for play in (0, 1):
                 path = os.path.join(self.dir, f"model_{flex}{play}.xml")
                 with open(path, "w") as f:
-                    f.write(physics.build_model_xml({"leg_flex_stiffness": 3.0 * flex, "leg_play_deg": 1.0 * play}, base))
+                    f.write(physics.build_model_xml({**model, "leg_flex_stiffness": 3.0 * flex, "leg_play_deg": 1.0 * play}))
                 self.xml[flex, play] = path
 
     def run(self, jobs):

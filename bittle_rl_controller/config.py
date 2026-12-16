@@ -76,9 +76,11 @@ DEFAULTS = {
         "leg_flex_stiffness": 0.0,     # [N m/rad]; 3 mm per N = 3.0
         "leg_flex_damping": 0.003,     # [N m s/rad]
         "leg_play_deg": 0.0,           # free play of the shoulder / hip sideways, +- [deg] (a second hinge)
-        # Sideways centre of gravity of the whole robot, + = left (moves the body's mass, not the battery)
-        "weight_offset_mm": 0.0,       # fixed offset [mm]
-        "weight_offset_rand_mm": 0.0,  # plus U(+- this), drawn once per episode
+        # Paw friction. MuJoCo uses the higher value of paw and floor (floor: 1.0), so only values above
+        # 1.0 change the grip. 2.0 reproduces the body shaking of the real robot (tools/fit_model.py).
+        "paw_friction": 0.6,
+        # Angle error of every servo, U(+- this) [deg], drawn once per episode. The policy does not see it.
+        "servo_error_deg": 0.0,
         "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
         "joint_vel_obs": "firmware",   # "firmware": joint-velocity obs from the firmware's actuator
                                        # model of the commands (as on the robot) | "sim": true velocity

@@ -1,4 +1,4 @@
-"""Soft upper legs and the sideways weight offset (config section `model`)."""
+"""Soft upper legs, paw friction and servo errors (config section `model`)."""
 import jax
 import jax.numpy as jp
 import mujoco
@@ -71,38 +71,33 @@ def test_servo_joints_are_found_by_name(soft_xml):
         np.testing.assert_allclose(fa[k], fb[k], rtol=1e-6, err_msg=k)
 
 
-def _com_y_mm(env, sys):
-    from brax.mjx import pipeline
-    ps = pipeline.init(sys, jp.array(env.sys.qpos0), jp.zeros(env.sys.qd_size()))
-    mass = np.asarray(sys.body_mass)
-    return float((np.asarray(ps.xipos)[:, 1] * mass).sum() / mass.sum() * 1000)
+def test_paw_friction_in_the_contact():
+    """MuJoCo takes the higher value of paw and floor (1.0): look at the contacts, not at the file."""
+    for value, expected in ((0.6, 1.0), (2.0, 2.0)):
+        m = mujoco.MjModel.from_xml_string(physics.build_model_xml(dict(config.DEFAULTS["model"], paw_friction=value)))
+        d = mujoco.MjData(m)
+        physics.set_pose(m, d)
+        for _ in range(50):
+            mujoco.mj_step(m, d)
+        assert d.ncon >= 4
+        np.testing.assert_allclose([d.contact[i].friction[0] for i in range(d.ncon)], expected)
 
 
-def test_weight_offset_moves_the_whole_robot():
-    env = make_env(config.DEFAULTS, weight_offset_mm=4.0)
-    assert _com_y_mm(env, env.sys) == pytest.approx(4.0, abs=0.01)
-    assert _com_y_mm(env, env._shift_weight(-6.0)) == pytest.approx(-2.0, abs=0.01)
-    assert _com_y_mm(env, make_env(config.DEFAULTS).sys) == pytest.approx(0.0, abs=0.01)
-
-
-def test_random_weight_offset_changes_per_episode_only():
+def test_servo_error_reaches_the_servo_but_not_the_policy():
     from brax.envs.wrappers import training as wrappers
-    env = wrappers.wrap(make_env(config.DEFAULTS, weight_offset_rand_mm=4.0), episode_length=6, action_repeat=1)
+    env = wrappers.wrap(make_env(config.DEFAULTS, servo_error_deg=3.0), episode_length=8, action_repeat=1)
     s = env.reset(jax.random.split(jax.random.PRNGKey(1), 64))
-    step, seen = jax.jit(env.step), []
-    for _ in range(12):
+    step, err, info = jax.jit(env.step), [], []
+    for _ in range(16):
         s = step(s, jp.zeros((64, 13)))
-        seen.append(np.asarray(s.info["weight_mm"]))
-    seen = np.array(seen)
-    assert (seen[:6] == seen[0]).all() and (seen[6:] == seen[6]).all()
-    assert (seen[0] != seen[6]).all()
-    assert np.abs(seen).max() <= 4.0 and np.abs(seen).max() > 3.0 and abs(seen.mean()) < 1.0
-
-
-def test_imu_zero_error_is_seen_by_the_policy():
-    """Roll + = right side down, as on the robot."""
-    q = np.asarray(make_env(config.DEFAULTS, imu_roll_deg=2.0).reset(jax.random.PRNGKey(0)).obs["state"][:4])
-    p = np.asarray(make_env(config.DEFAULTS).reset(jax.random.PRNGKey(0)).obs["state"][:4])
-    def roll(q):
-        return np.degrees(np.arctan2(2 * (q[0] * q[1] + q[2] * q[3]), 1 - 2 * (q[1] ** 2 + q[2] ** 2)))
-    assert roll(q) - roll(p) == pytest.approx(2.0, abs=0.05)
+        err.append(np.degrees(np.asarray(s.info["servo_error"])))
+        info.append((np.asarray(s.info["act_buf"]), np.asarray(s.pipeline_state.ctrl), np.asarray(s.obs["state"])[:, 6:14]))
+    err = np.array(err)
+    assert (err[:8] == err[0]).all() and (err[8:] == err[8]).all() and (err[0] != err[8]).all()    # per episode
+    assert 2.5 < np.abs(err).max() <= 3.0 and abs(err.mean()) < 0.3
+    # servo target = command of two steps ago (dead time) + error; the observation only holds the command
+    a2j = np.asarray(env.unwrapped._actuator_from_joint)
+    command = info[2][0][:, -1]
+    np.testing.assert_allclose(info[4][1], (command + np.radians(err[0]))[:, a2j], atol=1e-5)
+    base = env.unwrapped
+    np.testing.assert_allclose(info[2][2], (command - np.asarray(base._default_angles)) / np.asarray(base._joint_range), atol=1e-5)

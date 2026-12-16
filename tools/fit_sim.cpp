@@ -18,7 +18,7 @@ struct Par {
   double slopeX, slopeY;      // floor slope: downhill forward / to the left [deg]
   double upR, loR;            // calibration error of the right legs: upper, lower joints [deg]
   double servo[8];            // angle error of each servo [deg], policy joint order
-  double grip;                // paw friction, factor
+  double friction;            // paw on floor (absolute)
   double filter;              // 1: IMU orientation from the firmware's filter, 0: exact orientation
   long seed;                  // start noise
 };
@@ -96,7 +96,7 @@ int main(int argc, char **argv) {
   auto readPar = [&p]() {
     double *v[] = {&p.k, &p.c, &p.play, &p.com, &p.batt, &p.height, &p.imu, &p.slopeX, &p.slopeY, &p.upR, &p.loR,
                    &p.servo[0], &p.servo[1], &p.servo[2], &p.servo[3], &p.servo[4], &p.servo[5], &p.servo[6], &p.servo[7],
-                   &p.grip, &p.filter};
+                   &p.friction, &p.filter};
     for (double *x : v) if (scanf("%lf", x) != 1) return false;
     return scanf("%ld", &p.seed) == 1;
   };
@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
     srand48(p.seed);
     double off[8] = {0, 0, p.upR, p.loR, 0, 0, p.upR, p.loR};
     for (int i = 0; i < 8; i++) off[i] += p.servo[i];
-    for (int g = 0; g < m->ngeom; g++) m->geom_friction[3 * g] *= p.grip;
+    for (int g = 0; g < m->ngeom; g++) m->geom_friction[3 * g] = p.friction;
     float stance[8], target[8];
     SimActuator sim(&pol);
     IkState ik;
