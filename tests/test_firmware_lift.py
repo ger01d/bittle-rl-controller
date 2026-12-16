@@ -14,8 +14,8 @@ from bittle_rl_controller import config, firmware_model as fm
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
 PROGRAM = (1.0, 0.10, 0.0, 0.15, 2.5, 0.10, -2.5, -0.10, 0.0, -0.05, 2.5, 0.05, 0.0, 0.10, 0.0)
-DROPS = (0.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0)        # segment 1, 4: L2 pulled while R2 is held
-LIFTS = (2.0, 2.0, 2.0, 1.0, 2.0, 0.0, 1.5)        # starts lifted
+DROPS = (0.0, 1.4, 0.0, 0.0, 0.7, 0.0, 0.0)        # segment 1, 4: L2 pulled while R2 is held
+LIFTS = (1.75, 1.75, 1.75, 0.9, 1.75, 0.0, 1.5)        # starts lifted
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +41,7 @@ def setup(tmp_path_factory):
     pack, _ = export.build_pack(str(run))
     exe, blob = str(run / "fw_harness"), str(run / "policy.bin")
     subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY",
-                    "-DIK_DROP_MAX_CM=2.0f", "-DIK_LIFT_MAX_CM=2.0f", "-o", exe,
+                    "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-o", exe,
                     os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
     with open(blob, "wb") as f:
         f.write(export.pack_bin(pack))
@@ -65,7 +65,7 @@ def test_ik_layer_matches_env(setup):
     cfg, params_path, xml = evaluate.load_run(str(run))
     sched = evaluate.program_schedule(*PROGRAM, drops=DROPS, lifts=LIFTS)
     r = evaluate.rollout(cfg, params_path, xml, cmd_schedule=sched)
-    assert r["lift"].max() == 2.0 and r["lift"].min() == 0.0 and r["drop"].max() == 2.0
+    assert r["lift"].max() == 1.75 and r["lift"].min() == 0.0 and r["drop"].max() == pytest.approx(1.4)
     steps, no, na = len(r["act_raw"]) - 1, pack.obs_size, pack.act_size
     seg = np.minimum(np.searchsorted([e[0] for e in sched], np.arange(1, steps + 1) * 0.02 + 1e-6, side="right") - 1,
                      len(sched) - 1)
@@ -97,6 +97,6 @@ def test_header(setup, tmp_path):
     pack.ik.update(cmd_vx_lift=0.15, cmd_vx_back_lift=0.08, cmd_vx_min_lift=0.08, lift_backward=False)
     export.write_header(pack, str(tmp_path / "h.h"))
     text = (tmp_path / "h.h").read_text()
-    for d in ("POLICY_OBS_SIZE 41", "IK_DROP_MAX_CM 2.0f", "IK_LIFT_MAX_CM 2.0f", "POLICY_CMD_VX_MAX_LIFT 0.150",
+    for d in ("POLICY_OBS_SIZE 41", "IK_DROP_MAX_CM 1.4f", "IK_LIFT_MAX_CM 1.75f", "POLICY_CMD_VX_MAX_LIFT 0.150",
               "POLICY_CMD_VX_BACK_MAX_LIFT 0.080", "POLICY_CMD_VX_MIN_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
         assert f"#define {d}" in text, d

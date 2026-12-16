@@ -63,9 +63,10 @@ DROP_SHIFT = (1.0, 0.25)    # paws forward, front / rear [cm/cm]
 DROP_H_REAR = 0.25          # rear swing height smaller by [cm/cm]
 DROP_RATE_S = 0.3           # time for the full drop range [s]
 
-# Higher steps, per cm of lift (scanned in the sim: 2.0 / 1.5 cm is the most that still walks steadily)
+# Higher steps, per cm of lift (front / rear; the robot walks steadily with up to 2 cm, but the
+# knee servos touch the body now and then: configs/bittle_step.yaml uses 1.75 cm)
 LIFT_GAIN = (1.0, 0.75)     # extra swing height front / rear [cm/cm]
-LIFT_H_REAR_MAX = 3.0       # total rear swing height [cm]; above, the hips reach their 110 deg limit
+LIFT_H_REAR_MAX = 2.7       # total rear swing height [cm]; above about 3 cm the hips reach their 110 deg limit
 LIFT_RATE_S = 0.3           # time for the full lift range [s]
 
 

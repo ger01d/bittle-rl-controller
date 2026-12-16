@@ -20,11 +20,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fit_model as F  # noqa: E402
 
 STEPS = 400
-CASES = {   # (v, curvature, drop, lift)
+CASES = {   # (v, curvature, L2, R2), triggers 0 .. 1
     "walking": [(0.05, 0, 0, 0), (0.10, 0, 0, 0), (0.15, 0, 0, 0), (0.20, 0, 0, 0), (0.10, 2.5, 0, 0), (0.15, -2.5, 0, 0), (-0.05, 0, 0, 0), (-0.10, 0, 0, 0)],
-    "crawling": [(0.05, 0, 2, 0), (0.10, 0, 2, 0), (0.15, 0, 2, 0), (-0.10, 0, 2, 0)],
-    "half R2": [(0.03, 0, 0, 1), (0.05, 0, 0, 1), (0.10, 0, 0, 1), (0.15, 0, 0, 1), (0.10, 2.5, 0, 1), (-0.05, 0, 0, 1)],
-    "full R2": [(0.03, 0, 0, 2), (0.05, 0, 0, 2), (0.08, 0, 0, 2), (0.10, 0, 0, 2), (0.15, 0, 0, 2), (0.10, 2.5, 0, 2), (0.10, -2.5, 0, 2), (-0.05, 0, 0, 2), (-0.08, 0, 0, 2)],
+    "crawling": [(0.05, 0, 1, 0), (0.10, 0, 1, 0), (0.15, 0, 1, 0), (-0.10, 0, 1, 0)],
+    "half R2": [(0.03, 0, 0, 0.5), (0.05, 0, 0, 0.5), (0.10, 0, 0, 0.5), (0.15, 0, 0, 0.5), (0.10, 2.5, 0, 0.5), (-0.05, 0, 0, 0.5)],
+    "full R2": [(0.03, 0, 0, 1), (0.05, 0, 0, 1), (0.08, 0, 0, 1), (0.10, 0, 0, 1), (0.15, 0, 0, 1), (0.10, 2.5, 0, 1), (0.10, -2.5, 0, 1), (-0.05, 0, 0, 1), (-0.08, 0, 0, 1)],
 }
 
 
@@ -61,8 +61,9 @@ def evaluate(run, n=36, error_deg=3.0, friction=2.0, stiffness=3.0, groups=None)
     for g, cases in CASES.items():
         if groups and g not in groups:
             continue
-        cases = [k for k in cases if k[2] <= c.get("drop_max_cm", 0) and k[3] <= c.get("lift_max_cm", 0)]
-        cmds = [np.tile([v, v * k, d, li], (STEPS, 1)).astype(float) for v, k, d, li in cases]
+        dmax, lmax = c.get("drop_max_cm", 0.0), c.get("lift_max_cm", 0.0)
+        cases = [k for k in cases if (not k[2] or dmax) and (not k[3] or lmax)]
+        cmds = [np.tile([v, v * k, d * dmax, li * lmax], (STEPS, 1)).astype(float) for v, k, d, li in cases]
         res = sim.run([(p, cm, i) for cm in cmds for i, p in enumerate(rob)])
         for j, case in enumerate(cases):
             out[g, case] = np.array([measure(r, case[0], case[1]) for r in res[n * j:n * j + n]])

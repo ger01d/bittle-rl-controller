@@ -308,7 +308,7 @@ static const float IK_PI = 3.14159265358979f;
 static const float IK_DROP_SHIFT_F = 1.0f, IK_DROP_SHIFT_R = 0.25f, IK_DROP_H_REAR = 0.25f, IK_DROP_RATE_S = 0.3f;
 // Higher steps (command.lift_max_cm, R2 trigger), per cm of lift: extra swing height front / rear, cap of
 // the rear swing [cm]; full range in IK_LIFT_RATE_S (ik_gait_gen LIFT_*).
-static const float IK_LIFT_F = 1.0f, IK_LIFT_R = 0.75f, IK_LIFT_H_REAR_MAX = 3.0f, IK_LIFT_RATE_S = 0.3f;
+static const float IK_LIFT_F = 1.0f, IK_LIFT_R = 0.75f, IK_LIFT_H_REAR_MAX = 2.7f, IK_LIFT_RATE_S = 0.3f;
 
 struct IkState {
   float params[IK_NPAR];   // applied gait parameters: L LF RF LB RB [cm], H front, H rear [cm], T [s]

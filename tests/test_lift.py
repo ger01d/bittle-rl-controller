@@ -12,7 +12,7 @@ from bittle_rl_controller.env import BittleEnv, make_env
 from bittle_rl_controller.symmetry import mirror_policy_obs
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-LIFT_MAX, DROP_MAX = 2.0, 2.0
+LIFT_MAX, DROP_MAX = 1.75, 1.4
 STEP = LIFT_MAX * 0.02 / G.LIFT_RATE_S
 
 
@@ -31,11 +31,15 @@ def rollout(env, n, seed=0):
     return [np.asarray(v) for v in out]
 
 
+def test_config_limits(cfg):
+    assert (cfg["command"]["lift_max_cm"], cfg["command"]["drop_max_cm"]) == (LIFT_MAX, DROP_MAX)
+
+
 def test_swing_heights():
     p = G.feedforward_params(0.1, 0.0)
     np.testing.assert_allclose(G.swing_heights(p, 0.0), G.swing_heights(p))
-    np.testing.assert_allclose(G.swing_heights(p, 1.0), [1.5, 1.5, 2.75, 2.75], atol=1e-6)
-    np.testing.assert_allclose(G.swing_heights(p, 2.0), [2.5, 2.5, 3.0, 3.0], atol=1e-6)     # rear: capped
+    np.testing.assert_allclose(G.swing_heights(p, 1.0), [1.5, 1.5, 2.7, 2.7], atol=1e-6)
+    np.testing.assert_allclose(G.swing_heights(p, 2.0), [2.5, 2.5, 2.7, 2.7], atol=1e-6)     # rear: capped
     # the policy can balance front against rear, but not cancel the lift
     low = G.params_ff_residual(0.1, 0.0, -jp.ones(9))
     np.testing.assert_allclose(G.swing_heights(low, 2.0), [2.0, 2.0, 2.25, 2.25], atol=1e-6)
@@ -69,7 +73,7 @@ def test_obs_rate_limit_and_paw_height(cfg):
     np.testing.assert_allclose(obs[1:, 38], lift[:-1] / LIFT_MAX, atol=1e-6)      # obs = applied lift
     np.testing.assert_allclose(obs[:, 39], 1.0, atol=1e-6)                        # command stays last
     gain = (paw[150:].max(0) - paw[25:125].max(0)) * 100
-    # gait without a policy: the body sways, so the rear (2.0 -> 3.0 cm, capped) gains less than it is told
+    # gait without a policy: the body sways, so the rear (2.0 -> 2.7 cm, capped) gains less than it is told
     assert (gain[:2] > 1.5).all() and (gain[2:] > 0.1).all(), gain
 
 
