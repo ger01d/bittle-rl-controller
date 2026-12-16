@@ -11,7 +11,7 @@ command:
   p_lift_zero: 0.45               # share of normal steps -> about 25 % normal, 30 % lifted, 45 % lowered
   p_lift_full: 0.2                # share of the highest steps (trigger fully pulled)
   lift_resample_s: [1.0, 4.0]     # a new lift every 1-4 s, independent of speed, curve and height
-model:                            # what the real Bittle showed (tools/fit_model.py, docs/developer.md)
-  leg_flex_stiffness: 3.0         # soft upper legs: 3 mm sideways per N at the paw
-  paw_friction: 2.0               # grippy paws: pushed sideways, Bittle tips instead of sliding
-  servo_error_deg: 3.0            # every episode another angle error per servo, up to +-3 deg
+model:                            # fitted to the real Bittle: finger taps + walking recordings (modal_train/fit_modal.py)
+  leg_flex_stiffness: 0.92        # soft sideways: swings about 6 times per second after a tap
+  leg_flex_damping: 0.0015
+  leg_vertical_softness_s: 0.06   # gives way a little vertically when a paw lands (servo play, gears, leg)

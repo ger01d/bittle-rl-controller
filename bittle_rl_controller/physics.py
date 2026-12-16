@@ -33,7 +33,7 @@ MIRROR_PAIRS = [("left_upper_arm", "right_upper_arm"), ("lowleg1", "lowleg2"),
 
 # Values written in model/bittle.xml (= config.DEFAULTS["model"])
 _MODEL_DEFAULTS = {"kp": 5.0, "forcerange": 0.3, "damping": 0.0186, "armature": 0.00025, "frictionloss": 0.02,
-                   "battery_pos": [-0.013, 0.0, -0.015], "paw_friction": 0.6}
+                   "battery_pos": [-0.013, 0.0, -0.015], "paw_friction": 0.6, "leg_vertical_softness_s": 0.005}
 
 
 def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
@@ -41,7 +41,7 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
 
     Defaults (config.DEFAULTS["model"]) return the file unchanged. Otherwise the joint default
     (damping / armature / frictionloss), the position-actuator default (kp / forcerange), the paw
-    friction and the battery body position are rewritten; every pattern must match exactly once.
+    friction, the contact softness and the battery body position are rewritten; every pattern must match exactly once.
     leg_flex_stiffness / leg_play_deg > 0 add the passive sideways hinges of the soft upper legs.
     """
     import re
@@ -65,6 +65,7 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     sub(r'<position kp="[^"]*" forcerange="[^"]*"/>',
         f'<position kp="{g(mc["kp"])}" forcerange="{g(-mc["forcerange"])} {g(mc["forcerange"])}"/>')
     sub(r'mass="0.0005" material="black" friction="0.6 ', f'mass="0.0005" material="black" friction="{g(mc["paw_friction"])} ')
+    sub(r'solref="0.005 1" margin', f'solref="{g(mc["leg_vertical_softness_s"])} 1" margin')
     x, y, z = (g(v) for v in mc["battery_pos"])
     sub(r'<body name="battery" pos="[^"]*">', f'<body name="battery" pos="{x} {y} {z}">')
     for leg, servo in zip(LEGS, JOINT_NAMES[::2]):

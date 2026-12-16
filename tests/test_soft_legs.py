@@ -101,3 +101,30 @@ def test_servo_error_reaches_the_servo_but_not_the_policy():
     np.testing.assert_allclose(info[4][1], (command + np.radians(err[0]))[:, a2j], atol=1e-5)
     base = env.unwrapped
     np.testing.assert_allclose(info[2][2], (command - np.asarray(base._default_angles)) / np.asarray(base._joint_range), atol=1e-5)
+
+
+def test_bittle_step_model_swings_like_the_real_one():
+    """Finger taps on the standing robot (2026-12-16): sideways 5-7 swings/s with a damping ratio of
+    0.05-0.11. Full training model (configs/bittle_step.yaml) with its own solver settings and time step."""
+    import os
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import tap_test
+    root = os.path.join(os.path.dirname(__file__), "..")
+    cfg = config.build(os.path.join(root, "configs", "bittle_step.yaml"))
+    m = mujoco.MjModel.from_xml_string(physics.build_model_xml(cfg["model"]))
+    np.testing.assert_allclose(m.geom_solref[:, 0], 0.06)
+    d = mujoco.MjData(m)
+    physics.set_pose(m, d)
+    b, dt, rows = m.body("body").id, m.opt.timestep, []
+    for i in range(int(3.0 / dt)):
+        t = i * dt - 1.7
+        d.qfrc_applied[:] = 0
+        if 0 <= t < 0.02:
+            f = np.array([0.0, -2.0 * np.sin(np.pi * t / 0.02), 0.0])
+            mujoco.mj_applyFT(m, d, f, np.zeros(3), d.xpos[b] + [0, 0, 0.005], b, d.qfrc_applied)
+        mujoco.mj_step(m, d)
+        if t > -0.2:
+            rows.append([1, (t + 0.2) * 1e6, *np.degrees(d.qvel[3:6]), 0, 0, 1])
+    r = tap_test.analyse(np.array(rows))[0]
+    assert r["axis"] == "roll" and 5.0 < r["hz"] < 7.0 and 0.05 < r["zeta"] < 0.16, r
