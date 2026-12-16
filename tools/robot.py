@@ -31,6 +31,7 @@ holds it). The servos are never switched off -- power the robot off to relax the
 import argparse
 import csv
 import datetime
+import math
 import os
 import re
 import socket
@@ -424,6 +425,11 @@ def command_args(args):
     return (f" H {drop:.2f}" if drop else f" U {lift:.2f}" if lift else "") + f" {cmd:.4f}" + (f" {curv:.3f}" if curv else "")
 
 
+def tilt_deg(q):
+    """Angle between the body's up axis and vertical [deg], from the IMU quaternion (w, x, y, z)."""
+    return math.degrees(math.acos(max(-1.0, min(1.0, 1.0 - 2.0 * (q[1] ** 2 + q[2] ** 2)))))
+
+
 def cmd_run(robot, args):
     # The IMU fusion corrects a wrong attitude only slowly (~40 deg/s): right after the robot lay
     # on its back, it can still report "upside down" for seconds. Running the policy on that
@@ -464,6 +470,9 @@ def cmd_run(robot, args):
                 vals = line.split()[1:]
                 if len(vals) == len(T_COLS):
                     rows.append([float(v) for v in vals])
+                    if tilt_deg(rows[-1][1:5]) > getattr(args, "tilt_stop", 50.0):
+                        print(f"  tipped over ({len(rows) * 0.02:.1f} s) -> stopping")
+                        break
             elif line:
                 print(f"  < {line}")
                 if "EMERGENCY" in line or "safety" in line:
@@ -540,6 +549,7 @@ def main():
                      help="HOLD then v/kappa pairs (v < 0 backward, v = 0 stand), up to 12 segments")
     run.add_argument("--run", help="run dir; telemetry goes to <run>/robot/<stamp>.csv")
     run.add_argument("--out", help="explicit CSV path")
+    run.add_argument("--tilt-stop", type=float, default=50.0, metavar="DEG", help="stop when the body tips further than this")
     run.add_argument("--stop-file", help="stop as soon as this file exists (interactive runs)")
     args = p.parse_args()
     if args.cmd == "run" and args.drop and args.lift:

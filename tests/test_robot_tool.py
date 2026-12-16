@@ -152,3 +152,30 @@ def test_command_args_for_g_line():
     a.sweep = None
     a.program = [4, 0.055, 0, 0, 0, -0.04, 0]
     assert robot_tool.command_args(a) == " P 4.00 0.0550 0.0000 0.0000 0.0000 -0.0400 0.0000"
+
+
+def test_command_args_for_height_and_steps():
+    class A:
+        sweep = curve = program = None
+        cmd_vx, curv, drop, lift = 0.05, 0.0, 1.5, 0.0
+    assert robot_tool.command_args(A()) == " H 1.50 0.0500"
+    A.drop, A.lift = 0.0, 2.0
+    assert robot_tool.command_args(A()) == " U 2.00 0.0500"
+
+
+def test_tilt():
+    """Angle of the body's up axis: the heading does not matter; used to stop a run after a fall."""
+    c, s = 0.5 ** 0.5, 0.5 ** 0.5
+    assert robot_tool.tilt_deg([1, 0, 0, 0]) == pytest.approx(0)
+    assert robot_tool.tilt_deg([c, 0, 0, s]) == pytest.approx(0)
+    assert robot_tool.tilt_deg([c, s, 0, 0]) == pytest.approx(90)
+    assert robot_tool.tilt_deg([0, 1, 0, 0]) == pytest.approx(180)
+
+
+def test_run_stops_after_a_fall(robot, tmp_path):
+    r, fake = robot
+
+    class A:
+        seconds, run, out, tilt_stop = 5.0, None, str(tmp_path / "t.csv"), -1.0    # every row counts as a fall
+    robot_tool.cmd_run(r, A())
+    assert len(open(A.out).read().strip().split("\n")) == 2
