@@ -17,6 +17,7 @@
 #include "policy_weights.h"
 #include <LittleFS.h>
 #include "policy_core.h"
+#include "imu_filter.h"
 #ifdef POLICY_IK
 #ifdef IK_PHASE_SHIFT_ON
 #define IK_DPHI_MAX IK_PHASE_SHIFT
@@ -862,6 +863,9 @@ void imuSetup() {
   readIMU();  // initial read
 }
 
+ImuFilter imuFilter;               // tilt from gyro + accelerometer (imu_filter.h), ICM42670
+bool imuFilterReady = false;       // false: take over the driver's orientation first
+
 bool readIMU() {
   if (imuType == IMU_MPU6050) {
     if (!dmpReady) return false;
@@ -880,11 +884,22 @@ bool readIMU() {
 
   } else if (imuType == IMU_ICM42670) {
     icm.getImuGyro();
-    // Madgwick quaternion output
-    imu_quat[0] = icm.q[0];
-    imu_quat[1] = icm.q[1];
-    imu_quat[2] = icm.q[2];
-    imu_quat[3] = icm.q[3];
+    static float last[6];
+    static unsigned long tLast = 0;
+    const float v[6] = {icm.ax_real, icm.ay_real, icm.az_real, icm.gx_real, icm.gy_real, icm.gz_real};
+    if (!imuFilterReady) {
+      for (int i = 0; i < 4; i++) imuFilter.q[i] = icm.q[i];
+      imuFilterReady = true;
+      tLast = micros();
+    } else if (memcmp(v, last, sizeof v) != 0) {        // a new sample (200 Hz)
+      const unsigned long t = micros();
+      const float gyr[3] = {v[3] * DEG2RAD, v[4] * DEG2RAD, v[5] * DEG2RAD};
+      const bool walking = autonomousMode && gPhase == G_RUN && !gStanding;
+      imuFilter.update(v, gyr, (t - tLast) * 1e-6f, walking ? IMU_GAIN_WALK : IMU_GAIN_FAST);
+      tLast = t;
+    }
+    memcpy(last, v, sizeof v);
+    for (int i = 0; i < 4; i++) imu_quat[i] = imuFilter.q[i];
     // Gyro in deg/s (already offset-corrected)
     imu_gyro_dps[0] = icm.gx_real;
     imu_gyro_dps[1] = icm.gy_real;
@@ -1143,6 +1158,7 @@ void processSerialFrom(Stream &port) {
         // Re-warm Madgwick
         icm.q[0] = 1; icm.q[1] = 0; icm.q[2] = 0; icm.q[3] = 0;
         for (int i = 0; i < 100; i++) { icm.getImuGyro(); delay(5); }
+        imuFilterReady = false;
         port.println("ICM calibration done and saved.");
       } else if (imuType == IMU_MPU6050) {
         port.println("MPU6050 uses stored offsets — re-flash to recalibrate.");

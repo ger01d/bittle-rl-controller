@@ -10,6 +10,7 @@
 #include <cstring>
 #include <vector>
 
+#include "../firmware/bittle_rl_dualshock/imu_filter.h"
 #include "../firmware/bittle_rl_dualshock/policy_core.h"
 
 struct Par {
@@ -23,7 +24,8 @@ struct Par {
   double kp;                  // servo stiffness [N m/rad]
   double gear;                // play of every servo gear, total [deg] (joints gear_* in the model)
   double pawT, pawD;          // paw contact: time constant [s], damping ratio (MuJoCo solref)
-  double filter;              // 1: IMU orientation from the firmware's filter, 0: exact orientation
+  double filter;              // IMU orientation: 0 exact, 1 firmware filter (gentle while walking), 2 strong pull always
+                              // (firmware until 2026-12-17)
   long seed;                  // start noise
 };
 enum { OUT = 15 };            // roll, pitch (as measured) [deg], roll / pitch rate [rad/s], phase, true roll,
@@ -31,31 +33,6 @@ enum { OUT = 15 };            // roll, pitch (as measured) [deg], roll / pitch r
                               // swing share
 
 static void qmul(const double a[4], const double b[4], double o[4]) { mju_mulQuat(o, a, b); }
-
-struct Madgwick {             // bittle's petoi_icm42670p.cpp: beta 40 deg/s, zeta 2 deg/s
-  float q[4] = {1, 0, 0, 0}, gb[3] = {0, 0, 0};
-  void update(const double acc[3], const double gyr[3], float dt) {
-    const float beta = sqrtf(0.75f) * 40.0f * 0.017453293f, zeta = sqrtf(0.75f) * 2.0f * 0.017453293f;
-    float q1 = q[0], q2 = q[1], q3 = q[2], q4 = q[3], ax = acc[0], ay = acc[1], az = acc[2];
-    float n = sqrtf(ax * ax + ay * ay + az * az);
-    if (n == 0) return;
-    ax /= n; ay /= n; az /= n;
-    float f1 = 2 * q2 * q4 - 2 * q1 * q3 - ax, f2 = 2 * q1 * q2 + 2 * q3 * q4 - ay, f3 = 1 - 2 * q2 * q2 - 2 * q3 * q3 - az;
-    float h1 = 2 * q2 * f2 - 2 * q3 * f1, h2 = 2 * q4 * f1 + 2 * q1 * f2 - 4 * q2 * f3;
-    float h3 = 2 * q4 * f2 - 4 * q3 * f3 - 2 * q1 * f1, h4 = 2 * q2 * f1 + 2 * q3 * f2;
-    n = sqrtf(h1 * h1 + h2 * h2 + h3 * h3 + h4 * h4);
-    if (n > 0) { h1 /= n; h2 /= n; h3 /= n; h4 /= n; }
-    gb[0] += (2 * q1 * h2 - 2 * q2 * h1 - 2 * q3 * h4 + 2 * q4 * h3) * dt * zeta;
-    gb[1] += (2 * q1 * h3 + 2 * q2 * h4 - 2 * q3 * h1 - 2 * q4 * h2) * dt * zeta;
-    gb[2] += (2 * q1 * h4 - 2 * q2 * h3 + 2 * q3 * h2 - 2 * q4 * h1) * dt * zeta;
-    float gx = gyr[0] - gb[0], gy = gyr[1] - gb[1], gz = gyr[2] - gb[2];
-    float d1 = .5f * (-q2 * gx - q3 * gy - q4 * gz), d2 = .5f * (q1 * gx + q3 * gz - q4 * gy);
-    float d3 = .5f * (q1 * gy - q2 * gz + q4 * gx), d4 = .5f * (q1 * gz + q2 * gy - q3 * gx);
-    q1 += (d1 - beta * h1) * dt; q2 += (d2 - beta * h2) * dt; q3 += (d3 - beta * h3) * dt; q4 += (d4 - beta * h4) * dt;
-    n = sqrtf(q1 * q1 + q2 * q2 + q3 * q3 + q4 * q4);
-    q[0] = q1 / n; q[1] = q2 / n; q[2] = q3 / n; q[3] = q4 / n;
-  }
-};
 
 static int jid(const mjModel *m, const char *n) { return mj_name2id(m, mjOBJ_JOINT, n); }
 static double rollOf(const double *q) { return atan2(2 * (q[0] * q[1] + q[2] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])) * 57.29577951; }
@@ -139,7 +116,8 @@ int main(int argc, char **argv) {
     sim.reset(stance);
     d->qpos[2] -= 0.01 * cmd[2];
     for (int i = 0; i < 8; i++) d->qpos[qa[i]] = (stance[i] + off[i] + 2.0 * (drand48() - 0.5)) / 57.29577951;
-    Madgwick mad;
+    ImuFilter mad;
+    bool walking = false;
     double qImu[4] = {cos(p.imu / 114.591559), sin(p.imu / 114.591559), 0, 0}, qm[4], gyro[3];
     { double g[3] = {m->opt.gravity[0], m->opt.gravity[1], m->opt.gravity[2]}, up[3] = {-g[0], -g[1], -g[2]}, z[3] = {0, 0, 1}, ax[3], q0[4];
       mju_cross(ax, up, z); double s = mju_normalize3(ax), an = asin(s / 9.81 > 1 ? 1 : s / 9.81);   // earth frame: z along -gravity
@@ -158,7 +136,8 @@ int main(int argc, char **argv) {
         qmul(d->qpos + 3, qImu, qi); mju_negQuat(qc, qi); mju_rotVecQuat(f, a, qc);
         for (int i = 0; i < 3; i++) { f[i] /= 9.81; f[i] = f[i] > 2 ? 2 : (f[i] < -2 ? -2 : f[i]); }
         mju_negQuat(c, qImu); mju_rotVecQuat(gy, d->qvel + 3, c);
-        mad.update(f, gy, (float)m->opt.timestep);
+        const float fa[3] = {(float)f[0], (float)f[1], (float)f[2]}, ga[3] = {(float)gy[0], (float)gy[1], (float)gy[2]};
+        mad.update(fa, ga, (float)m->opt.timestep, walking && p.filter < 1.5 ? IMU_GAIN_WALK : IMU_GAIN_FAST);
         for (int i = 0; i < 3; i++) gyro[i] = gy[i];
       }
       if (p.filter > 0.5) for (int i = 0; i < 4; i++) qm[i] = mad.q[i];
@@ -181,8 +160,9 @@ int main(int argc, char **argv) {
 #endif
       readImu();
       if (fabsf(c[0]) < 0.02f) {
-        standing = true; ikStanceDeg(ik, stance); physics(stance);
+        standing = true; walking = false; ikStanceDeg(ik, stance); physics(stance);
       } else {
+        walking = true;
         if (standing) {
           standing = false; quatYawOnly(qf, yawRef); ikReset(ik, pol, ik.drop, ik.lift); ikStanceDeg(ik, stance); sim.reset(stance);
           for (int i = 0; i < 8; i++) lastAct[i] = (stance[i] - pol.defaultDeg[i]) / pol.rangeDeg[i];
