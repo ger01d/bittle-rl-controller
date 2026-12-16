@@ -3,6 +3,7 @@
     python -m bittle_rl_controller.export --run runs/my_walk [--ckpt N]
         [--header firmware/bittle_rl_dualshock/policy_weights.h] [--cmd-vx-back-max 0.10]
         [--cmd-vx-low FWD BACK] [--cmd-vx-lift FWD BACK]
+        [--cmd-vx-min-lift FWD] [--no-lift-backward]
 
 Writes
     <run>/export/policy.bin   binary for the upload to the developer firmware (`U` command, LittleFS)
@@ -228,7 +229,9 @@ def write_header(pack: PolicyPack, path, source=""):
         *([] if not pack.ik.get("lift_max_cm") else [
             f"#define IK_LIFT_MAX_CM {_cf(pack.ik['lift_max_cm'])}   // higher steps (R2): highest lift [cm]",
             f"#define POLICY_CMD_VX_MAX_LIFT {pack.ik.get('cmd_vx_lift', pack.ik['cmd_vx_max']):.3f}   // top speeds there [m/s]",
-            f"#define POLICY_CMD_VX_BACK_MAX_LIFT {pack.ik.get('cmd_vx_back_lift', pack.ik['cmd_vx_back_max']):.3f}"]),
+            f"#define POLICY_CMD_VX_BACK_MAX_LIFT {pack.ik.get('cmd_vx_back_lift', pack.ik['cmd_vx_back_max']):.3f}",
+            f"#define POLICY_CMD_VX_MIN_LIFT {pack.ik.get('cmd_vx_min_lift', 0.03):.3f}   // slowest forward walk there [m/s]",
+            f"#define POLICY_LIFT_BACKWARD {int(pack.ik.get('lift_backward', True))}   // 0: normal steps when walking backward"]),
         "",
         "// ---- firmware observation / actuator model constants (from the trained run) ----",
         _c_array("float", "POL_DEFAULT_ANGLES_DEG", c["default_angles_deg"]),
@@ -310,6 +313,9 @@ def main(argv=None):
                         "command); in between the firmware interpolates")
     p.add_argument("--cmd-vx-lift", type=float, nargs=2, metavar=("FWD", "BACK"),
                    help="top speeds [m/s, > 0] with the highest steps (policies with a lift command)")
+    p.add_argument("--cmd-vx-min-lift", type=float, metavar="FWD",
+                   help="slowest forward walk [m/s] with the highest steps (the stick range narrows with R2)")
+    p.add_argument("--no-lift-backward", action="store_true", help="R2 has no effect when walking backward")
     args = p.parse_args(argv)
 
     from . import firmware_model as fm
@@ -330,6 +336,11 @@ def main(argv=None):
             if not 0.03 <= v <= top + 1e-9:
                 raise SystemExit(f"--cmd-vx-{key} {v}: must be within 0.03 .. {top}")
         pack.ik[f"cmd_vx_{key}"], pack.ik[f"cmd_vx_back_{key}"] = vals
+    if args.cmd_vx_min_lift is not None:
+        if not 0.03 <= args.cmd_vx_min_lift <= pack.ik.get("cmd_vx_lift", pack.ik["cmd_vx_max"]):
+            raise SystemExit("--cmd-vx-min-lift: must be within 0.03 .. top speed at full lift")
+        pack.ik["cmd_vx_min_lift"] = args.cmd_vx_min_lift
+    pack.ik["lift_backward"] = not args.no_lift_backward
     if pack.obs_size not in FIRMWARE_OBS_SIZES:
         raise SystemExit(f"policy obs size {pack.obs_size}: the firmware takes {FIRMWARE_OBS_SIZES}")
     out_dir = os.path.join(args.run, "export")

@@ -289,6 +289,12 @@ float rampFrom[8];
 #ifndef POLICY_CMD_VX_BACK_MAX_LIFT
 #define POLICY_CMD_VX_BACK_MAX_LIFT (-(CMD_VX_BACK_MIN))
 #endif
+#ifndef POLICY_CMD_VX_MIN_LIFT
+#define POLICY_CMD_VX_MIN_LIFT CMD_VX_MIN   // slowest forward walk at full lift (slow + high steps tip over)
+#endif
+#ifndef POLICY_LIFT_BACKWARD
+#define POLICY_LIFT_BACKWARD 1              // 0: normal steps when walking backward
+#endif
 #define CMD_CURV_BACK 1           // 1: curves also backward; 0: kappa forced to 0 backward
 #define CMD_MAX_SEGMENTS 31
 #define STAND_RAMP_MS 500         // policy pose -> default stance when the command drops to ~0
@@ -472,6 +478,12 @@ float topSpeed(float vNormal, float vLow, float vLift) {
 }
 float vxFwdMax() { return topSpeed(CMD_VX_MAX, POLICY_CMD_VX_MAX_LOW, POLICY_CMD_VX_MAX_LIFT); }
 float vxBackMax() { return topSpeed(-(CMD_VX_BACK_MIN), POLICY_CMD_VX_BACK_MAX_LOW, POLICY_CMD_VX_BACK_MAX_LIFT); }
+
+// Slowest forward walk at the applied lift [m/s].
+float vxFwdMin() {
+  if (LIFT_MAX_CM <= 0.0f) return CMD_VX_MIN;
+  return CMD_VX_MIN + (POLICY_CMD_VX_MIN_LIFT - CMD_VX_MIN) * ikState.lift / LIFT_MAX_CM;
+}
 
 // Stance at the applied body height [deg]; the default stance without a drop.
 void stanceDeg(float deg[8]) {
@@ -1546,8 +1558,9 @@ void loop() {
       if (gPadSession && pad) dropRequested = padTrigger(pad->brake()) * DROP_MAX_CM;   // L2: body height
       if (gPadSession && pad) liftRequested = padTrigger(pad->throttle()) * LIFT_MAX_CM;   // R2: higher steps
       if (DROP_MAX_CM > 0.0f) ikDropStep(ikState, dropRequested, DROP_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
+      if (!POLICY_LIFT_BACKWARD && pad && pad->axisY() > PAD_DEADZONE * PAD_AXIS_FULL) liftRequested = 0.0f;   // stick back
       if (LIFT_MAX_CM > 0.0f) ikLiftStep(ikState, liftRequested, LIFT_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
-      if (gPadSession && pad) padToCommand(pad->axisX(), pad->axisY(), vReq, kReq, vxFwdMax(), vxBackMax());   // live stick
+      if (gPadSession && pad) padToCommand(pad->axisX(), pad->axisY(), vReq, kReq, vxFwdMax(), vxBackMax(), vxFwdMin());   // live stick
       if (vReq != cmdRequested || kReq != cmdRequestedK) {
         cmdRequested = vReq; cmdRequestedK = kReq;
         activeSerial->printf("CMD %.4f m/s kappa %+.2f 1/m (t %.1f s)\n", vReq, kReq, (now - gPhaseStart) / 1000.0f);
@@ -1576,7 +1589,7 @@ void loop() {
         resetPolicyState(ikState.drop, ikState.lift);
         activeSerial->println("WALK");
       }
-      if (vReq > 0) cmdNow[0] = vReq < CMD_VX_MIN ? CMD_VX_MIN : (vReq > vxFwdMax() ? vxFwdMax() : vReq);
+      if (vReq > 0) cmdNow[0] = vReq < vxFwdMin() ? vxFwdMin() : (vReq > vxFwdMax() ? vxFwdMax() : vReq);
       else cmdNow[0] = vReq > CMD_VX_BACK_MAX ? CMD_VX_BACK_MAX : (vReq < -vxBackMax() ? -vxBackMax() : vReq);
       float kap = kReq < -CMD_CURV_MAX ? -CMD_CURV_MAX : (kReq > CMD_CURV_MAX ? CMD_CURV_MAX : kReq);
       if (cmdNow[0] < 0 && !CMD_CURV_BACK) kap = 0.0f;   // backward curves not trained yet

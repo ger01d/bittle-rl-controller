@@ -94,9 +94,9 @@ def test_ik_layer_matches_env(setup):
 def test_header(setup, tmp_path):
     from bittle_rl_controller import export
     _, pack, _, _ = setup
-    pack.ik.update(cmd_vx_lift=0.15, cmd_vx_back_lift=0.08)
+    pack.ik.update(cmd_vx_lift=0.15, cmd_vx_back_lift=0.08, cmd_vx_min_lift=0.08, lift_backward=False)
     export.write_header(pack, str(tmp_path / "h.h"))
     text = (tmp_path / "h.h").read_text()
     for d in ("POLICY_OBS_SIZE 41", "IK_DROP_MAX_CM 2.0f", "IK_LIFT_MAX_CM 2.0f", "POLICY_CMD_VX_MAX_LIFT 0.150",
-              "POLICY_CMD_VX_BACK_MAX_LIFT 0.080"):
+              "POLICY_CMD_VX_BACK_MAX_LIFT 0.080", "POLICY_CMD_VX_MIN_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
         assert f"#define {d}" in text, d

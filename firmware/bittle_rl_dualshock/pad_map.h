@@ -40,12 +40,14 @@ inline float padRescale(float a, float dz) {     // |a| in [dz, 1] -> [0, 1], si
 }
 
 // ax, ay: raw Bluepad32 axes (axisY < 0 = stick pushed up).
-// fwdMax, backMax: speed at full stick [m/s] (the firmware lowers them with the body height).
+// fwdMax, backMax: speed at full stick [m/s]; fwdMin: slowest forward walk (the firmware changes them
+// with the body height and the higher steps).
 inline void padToCommand(int32_t ax, int32_t ay, float &vx, float &kappa,
-                         float fwdMax = PAD_VX_FWD_MAX, float backMax = PAD_VX_BACK_MAX) {
+                         float fwdMax = PAD_VX_FWD_MAX, float backMax = PAD_VX_BACK_MAX,
+                         float fwdMin = PAD_VX_MIN) {
   float x = ax / PAD_AXIS_FULL, y = -ay / PAD_AXIS_FULL;
   float ry = padRescale(y, PAD_DEADZONE);
-  if (ry > 0) vx = PAD_VX_MIN + ry * (fwdMax - PAD_VX_MIN);
+  if (ry > 0) vx = fwdMin + ry * (fwdMax - fwdMin);
   else if (ry < 0) vx = -(PAD_VX_MIN + (-ry) * (backMax - PAD_VX_MIN));
   else vx = 0.0f;
   kappa = -padRescale(x, PAD_CURV_DEADZONE) * PAD_CURV_MAX;
