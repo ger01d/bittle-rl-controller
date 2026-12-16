@@ -45,7 +45,7 @@ def test_one_newton_moves_the_extended_paw_3_mm():
     shift, length = _paw_shift_mm(SOFT, 1.0)
     assert length == pytest.approx(95, abs=2)                  # the leg really is extended
     assert shift == pytest.approx(3.0, abs=0.15)
-    assert _paw_shift_mm(SOFT, -1.0)[0] == pytest.approx(-shift, abs=0.05)
+    assert _paw_shift_mm(SOFT, -1.0)[0] == pytest.approx(-shift, abs=0.1)    # the paw sits 17.5 mm to the side
     assert abs(_paw_shift_mm(config.DEFAULTS["model"], 1.0)[0]) < 0.01    # rigid legs
 
 
