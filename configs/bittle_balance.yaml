@@ -1,0 +1,6 @@
+# bittle_crawl (version 1.1), same simple model, but every simulated Bittle has its centre of gravity in
+# a slightly different place: a policy that walks well on all of them does not depend on perfect balance.
+extends: bittle_crawl.yaml
+description: "bittle_balance: bittle_crawl with a varying centre of gravity"
+model:
+  cog_rand_mm: [4.0, 2.0]         # +-4 mm front-back, +-2 mm sideways, whole robot, new for each episode

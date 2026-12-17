@@ -82,6 +82,9 @@ DEFAULTS = {
         "paw_friction": 0.6,
         # Angle error of every servo, U(+- this) [deg], drawn once per episode. The policy does not see it.
         "servo_error_deg": 0.0,
+        # Centre of gravity of the whole robot: moved by U(+- this) [front-back, sideways] in mm, drawn
+        # once per episode (the body's mass moves). The policy does not see it. [0, 0] = off.
+        "cog_rand_mm": [0.0, 0.0],
         "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
         "joint_vel_obs": "firmware",   # "firmware": joint-velocity obs from the firmware's actuator
                                        # model of the commands (as on the robot) | "sim": true velocity

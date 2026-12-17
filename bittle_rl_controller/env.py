@@ -29,7 +29,7 @@ from brax.mjx import pipeline
 
 from . import ik_gait_gen
 from .config import DEFAULTS
-from .physics import JOINT_NAMES
+from .physics import JOINT_NAMES, whole_robot_shift
 
 MODEL_XML = os.path.join(os.path.dirname(__file__), "model", "bittle.xml")
 
@@ -170,7 +170,7 @@ class BittleEnv(Env):
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
                  cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0),
-                 servo_error_deg: float = 0.0, **reward):
+                 servo_error_deg: float = 0.0, cog_rand_mm=(0.0, 0.0), **reward):
         """cmd_schedule: [(t_s, vx[, curvature[, drop_cm[, lift_cm]]]), ...] piecewise-constant command
         over episode time instead of random sampling (evaluation, video, export).
         Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
@@ -181,7 +181,9 @@ class BittleEnv(Env):
         cmd_lift_max_cm > 0: higher steps, same scheme; the lift is 0 while the body is lowered
         (ik_gait_gen.lift_step).
         servo_error_deg: every servo holds an angle that is off by U(+- this), drawn per episode;
-        the policy sees the commanded angles, not the error (as on the robot)."""
+        the policy sees the commanded angles, not the error (as on the robot).
+        cog_rand_mm: centre of gravity of the whole robot off by U(+- this) [front-back, sideways], drawn
+        per episode, not observed."""
         _cfg = {**DEFAULTS["reward"], **reward}
         self._cmd_vx_range = tuple(float(v) for v in cmd_vx_range)
         self._cmd_resample_s = tuple(float(v) for v in cmd_resample_s)
@@ -275,6 +277,11 @@ class BittleEnv(Env):
         self._joint_qpos_ids = jp.array(m.jnt_qposadr[servo])
         self._joint_qvel_ids = jp.array(m.jnt_dofadr[servo])
         self._servo_error = float(np.radians(servo_error_deg))
+        self._cog_rand = np.array(cog_rand_mm, float)
+        if self._cog_rand.shape != (2,) or (self._cog_rand < 0).any():
+            raise ValueError("model.cog_rand_mm: two values >= 0, [front-back, sideways]")
+        self._cog_on = bool((self._cog_rand > 0).any())
+        self._cog_gain = whole_robot_shift(m, self._body_id, 0.001)      # shift of the body's mass [m] per mm
         self._actuator_from_joint = jp.array([0, 2, 6, 4, 1, 3, 7, 5])
         self._paw_site_ids = jp.array([0, 1, 2, 3])
         self._default_angles = self._joint_angs_init * self._bound_ang
@@ -484,12 +491,19 @@ class BittleEnv(Env):
         info.update(ik_info)
         if self._servo_error > 0.0:        # own random key; drawn anew at the first step of an episode
             info["servo_rng"], info["servo_error"] = jax.random.fold_in(rng, 17), jp.zeros(self._n_joints)
+        if self._cog_on:
+            info["cog_rng"], info["cog_mm"] = jax.random.fold_in(rng, 19), jp.zeros(2)
         zero = jp.array(0.0)
         metrics = {k: zero for k in ("vel_tracking", "yaw_track", "heading", "orientation", "slew", "ik_smooth",
                                      "forward_vel", "fallen", "cmd_vx", "vel_err", "yaw_rate_cmd", "yaw_err")}
         metrics["reward"] = zero
         metrics["up_z"] = jp.array(1.0)
         return State(sim_state, obs, jp.array(0.0), jp.array(0.0), metrics, info)
+
+    def _shift_cog(self, mm):
+        """System with the whole robot's centre of gravity moved by mm = [forward, left]."""
+        ipos = jp.asarray(self.sys.body_ipos)
+        return self.sys.tree_replace({"body_ipos": ipos.at[self._body_id, :2].add(mm * self._cog_gain)})
 
     def _model_info_reset(self, start_angles):
         """Episode-start state of the dead-time buffer / firmware actuator model."""
@@ -576,10 +590,15 @@ class BittleEnv(Env):
             model_info["servo_rng"], model_info["servo_error"] = s_rng, error
             phys_angs = phys_angs + error
         actuator_targets = phys_angs[self._actuator_from_joint]
-
+        sys = self.sys
+        if self._cog_on:
+            c_rng, c_key = jax.random.split(state.info["cog_rng"])
+            cog = jp.where(first_step, self._cog_rand * jax.random.uniform(c_key, (2,), minval=-1.0, maxval=1.0), state.info["cog_mm"])
+            model_info["cog_rng"], model_info["cog_mm"] = c_rng, cog
+            sys = self._shift_cog(cog)
 
         def body(s, _):
-            return pipeline.step(self.sys, s, actuator_targets), None
+            return pipeline.step(sys, s, actuator_targets), None
         sim_state, _ = jax.lax.scan(body, sim_state, None, length=self._hold_steps)
 
         joint_angs_norm = (joint_angs - self._default_angles) / self._joint_range
@@ -785,6 +804,6 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_p_drop_full=c.get("p_drop_full", 0.2), cmd_drop_resample_s=c.get("drop_resample_s", (1.0, 4.0)),
               cmd_lift_max_cm=c.get("lift_max_cm", 0.0), cmd_p_lift_zero=c.get("p_lift_zero", 0.45),
               cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
-              servo_error_deg=mdl.get("servo_error_deg", 0.0))
+              servo_error_deg=mdl.get("servo_error_deg", 0.0), cog_rand_mm=mdl.get("cog_rand_mm", (0.0, 0.0)))
     kw.update(overrides)
     return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])
