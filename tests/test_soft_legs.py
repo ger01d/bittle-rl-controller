@@ -25,6 +25,7 @@ def _paw_shift_mm(model_cfg, force_n):
     m.opt.gravity[:] = 0
     b = m.body("body").id
     m.body_mass[b], m.body_inertia[b] = 1e6, 1e6               # held in place
+    mujoco.mj_setConst(m, d)
     # extended leg pointing down: hip -> knee -> paw in one line
     q1, q2 = np.radians(90.0), 0.0                             # ik_gait_gen angles: x forward, down positive
     pose = dict(zip(physics.JOINT_NAMES, [q1 - np.pi / 2, q2 + np.pi / 2] * 4))
@@ -47,6 +48,14 @@ def test_one_newton_moves_the_extended_paw_3_mm():
     assert shift == pytest.approx(3.0, abs=0.15)
     assert _paw_shift_mm(SOFT, -1.0)[0] == pytest.approx(-shift, abs=0.1)    # the paw sits 17.5 mm to the side
     assert abs(_paw_shift_mm(config.DEFAULTS["model"], 1.0)[0]) < 0.01    # rigid legs
+
+
+def test_soft_knee_bends_the_shin_sideways():
+    knee = dict(config.DEFAULTS["model"], knee_flex_stiffness=1.0)
+    shift = _paw_shift_mm(knee, 0.5)[0]
+    assert shift == pytest.approx(1000 * 0.5 * 0.05 ** 2 / 1.0, abs=0.1)       # F L^2 / k, shin 50 mm
+    both = _paw_shift_mm(dict(knee, leg_flex_stiffness=3.0), 0.5)[0]
+    assert both == pytest.approx(shift + _paw_shift_mm(SOFT, 0.5)[0], abs=0.1)
 
 
 def test_play_is_free_up_to_the_stops():

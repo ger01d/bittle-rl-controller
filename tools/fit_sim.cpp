@@ -15,6 +15,7 @@
 
 struct Par {
   double k, c, play;          // soft legs: stiffness [N m/rad], damping [N m s/rad], play +- [deg]
+  double kneeK, kneeC;        // the same at the knee
   double com, batt, height;   // centre of gravity of the whole robot to the left / forward / up [mm]
   double imu;                 // IMU zero error, roll [deg], + = reads right side down
   double slopeX, slopeY;      // floor slope: downhill forward / to the left [deg]
@@ -78,7 +79,7 @@ int main(int argc, char **argv) {
   auto readPar = [&p]() {
     double *v[] = {&p.k, &p.c, &p.play, &p.com, &p.batt, &p.height, &p.imu, &p.slopeX, &p.slopeY, &p.upR, &p.loR,
                    &p.servo[0], &p.servo[1], &p.servo[2], &p.servo[3], &p.servo[4], &p.servo[5], &p.servo[6], &p.servo[7],
-                   &p.friction, &p.pawT, &p.pawD, &p.kp, &p.gear, &p.filter};
+                   &p.friction, &p.pawT, &p.pawD, &p.kp, &p.gear, &p.kneeK, &p.kneeC, &p.filter};
     for (double *x : v) if (scanf("%lf", x) != 1) return false;
     return scanf("%ld", &p.seed) == 1;
   };
@@ -92,6 +93,8 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 4; k++) {
       char n[32]; snprintf(n, 32, "flex_%s", leg[k]); int j = jid(m, n);
       if (j >= 0) { m->jnt_stiffness[j] = p.k; m->dof_damping[m->jnt_dofadr[j]] = p.c; }
+      snprintf(n, 32, "knee_%s", leg[k]); j = jid(m, n);
+      if (j >= 0) { m->jnt_stiffness[j] = p.kneeK; m->dof_damping[m->jnt_dofadr[j]] = p.kneeC; }
       snprintf(n, 32, "play_%s", leg[k]); j = jid(m, n);
       if (j >= 0) { m->jnt_range[2 * j] = -p.play / 57.29577951; m->jnt_range[2 * j + 1] = p.play / 57.29577951; }
     }

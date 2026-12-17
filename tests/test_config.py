@@ -35,9 +35,9 @@ def test_overrides_parse_json():
 def _rigid_model_keys(cfg, ref):
     """Soft legs, grip, servo errors: added after these runs; the defaults must be off."""
     for key, val in ref["model"].items():
-        if key.startswith(("leg_", "paw_", "servo_")):
+        if key.startswith(("leg_", "knee_", "paw_", "servo_")):
             cfg["model"].setdefault(key, val)
-            assert val == {"leg_flex_damping": 0.003, "paw_friction": 0.6}.get(key, 0.0)
+            assert val == {"leg_flex_damping": 0.003, "knee_flex_damping": 0.001, "paw_friction": 0.6}.get(key, 0.0)
 
 
 def test_pretrained_config_is_the_baseline():

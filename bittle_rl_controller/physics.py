@@ -25,6 +25,7 @@ STAND_POSE = dict(zip(JOINT_NAMES, np.deg2rad(STAND_POSE_DEG)))
 LEGS = ("LF", "RF", "LB", "RB")
 FLEX_NAMES = [f"flex_{leg}" for leg in LEGS]
 PLAY_NAMES = [f"play_{leg}" for leg in LEGS]
+KNEE_NAMES = [f"knee_{leg}" for leg in LEGS]      # the same at the knee, axis across the shin, after the servo joint
 PAW_GEOMS = ["paw_LF", "paw_RF", "paw_LB", "paw_RB"]
 # Left/right body pairs that must mirror each other through the x-z plane
 MIRROR_PAIRS = [("left_upper_arm", "right_upper_arm"), ("lowleg1", "lowleg2"),
@@ -49,8 +50,8 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
         text = f.read()
     mc = dict(_MODEL_DEFAULTS)
     mc.update({k: v for k, v in (model_cfg or {}).items() if k in _MODEL_DEFAULTS})
-    flex = _flex_joints(model_cfg or {})
-    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex:
+    flex, knee = _flex_joints(model_cfg or {}), _knee_joint(model_cfg or {})
+    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee:
         return text
 
     def sub(pattern, repl):
@@ -71,6 +72,10 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
         if flex:
             servo_joint = f'<joint class="servo_upper_joint" name="{servo}"/>'
             sub(re.escape(servo_joint), flex.replace("LEG", leg) + servo_joint)
+    for leg, servo in zip(LEGS, JOINT_NAMES[1::2]):
+        if knee:
+            servo_joint = f'<joint class="servo_lower_joint" name="{servo}"/>'
+            sub(re.escape(servo_joint), servo_joint + knee.replace("LEG", leg))
     return text
 
 
@@ -88,6 +93,15 @@ def _flex_joints(model_cfg):
         out += (f'<joint name="play_LEG" {common} stiffness="0" damping="0.0005" range="{-play!r} {play!r}" '
                 f'solreflimit="0.008 1"/>')
     return out
+
+
+def _knee_joint(model_cfg):
+    """MJCF of the passive sideways hinge at the knee (name suffix LEG), '' = rigid."""
+    k, c = float(model_cfg.get("knee_flex_stiffness", 0.0)), float(model_cfg.get("knee_flex_damping", 0.001))
+    if k < 0:
+        raise ValueError("knee_flex_stiffness must be >= 0")
+    return (f'<joint name="knee_LEG" type="hinge" axis="0 0 1" pos="-0.025 0 0" armature="0.00002" frictionloss="0" '
+            f'stiffness="{k!r}" damping="{c!r}"/>') if k > 0 else ""
 
 
 def whole_robot_shift(m, body_id, offset):

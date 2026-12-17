@@ -1,10 +1,12 @@
 """Fit the robot model to taps and walking recordings on many Modal CPU cores (no GPU).
 
-    modal run modal_train/fit_modal.py --run runs/X --robot "runs/X/robot/a.csv,runs/X/robot/b.csv"
-        [--fit stiffness,damping,paw_t,paw_d,friction,servo] [--fix "friction=0.8"] [--rounds 6] [--size 960]
+    modal run modal_train/fit_modal.py --robot "ff/a.csv,ff/b.csv@5.0"       (@5.0: only the first 5 s)
+        [--run pretrained/bittle_crawl --blob runs/feedforward_zero/export/policy.bin]
+        [--fit stiffness,damping,friction,servo,gear] [--fix "friction=0.8"] [--rounds 6] [--size 960]
 
-Random candidates first, then narrowing around the best ones. At the end: falls of the recorded policy with
-higher steps (R2) and of --other (version 1.1), which are NOT part of the fit -- an independent check.
+Random candidates first, then narrowing around the best ones. --robot holds feed-forward recordings (a zero
+network, --blob), so no control loop can hide or cause a shake. At the end: recordings and falls with
+policies (CHECKS), which are NOT part of the fit -- an independent check.
 """
 import json
 import sys
@@ -22,10 +24,24 @@ image = (
     .add_local_dir(str(ROOT / "bittle_rl_controller"), f"{REMOTE}/bittle_rl_controller", ignore=["__pycache__", "*.pyc"])
     .add_local_dir(str(ROOT / "tools"), f"{REMOTE}/tools", ignore=["__pycache__", "*.pyc"])
     .add_local_file(str(ROOT / "firmware/bittle_rl_dualshock/policy_core.h"), f"{REMOTE}/firmware/bittle_rl_dualshock/policy_core.h")
+    .add_local_file(str(ROOT / "firmware/bittle_rl_dualshock/imu_filter.h"), f"{REMOTE}/firmware/bittle_rl_dualshock/imu_filter.h")
 )
 RANGES = {   # low, high, logarithmic
-    "stiffness": (0.3, 4.0, True), "damping": (0.0003, 0.008, True), "paw_t": (0.005, 0.06, True), "paw_d": (0.1, 1.0, True),
-    "friction": (0.6, 1.0, False), "servo": (0.0, 3.0, False), "kp": (0.5, 10.0, True), "gear": (0.8, 2.2, False),   # felt by hand: 1-2 deg
+    "stiffness": (0.3, 6.0, True), "damping": (0.0003, 0.01, True), "knee_stiffness": (0.3, 5.0, True), "knee_damping": (0.0002, 0.01, True),
+    "play": (0.0, 1.0, False), "paw_t": (0.005, 0.06, True), "paw_d": (0.1, 1.0, True),
+    "friction": (0.5, 1.0, False), "servo": (0.0, 3.0, False), "kp": (2.0, 8.0, True), "gear": (0.0, 2.2, False),   # felt by hand: 1-2 deg
+    "batt": (-7.0, 4.0, False), "height": (-3.0, 10.0, False),       # centre of gravity of the whole robot, forward / up [mm]
+}
+# name: (run, recording or (speed, lift), on the robot). Recorded with the strong pull of the old firmware (filter 2)
+CHECKS = {
+    "softlegs 0.05": ("runs/crawl_softlegs_s1", "runs/compare_20261217/soft_straight005.csv", None),
+    "softlegs 0.10": ("runs/crawl_softlegs_s1", "runs/compare_20261217/soft_straight010.csv", None),
+    "softlegs left": ("runs/crawl_softlegs_s1", "runs/compare_20261217/soft_left010.csv", None),
+    "sidelegs 0.05": ("runs/crawl_sidelegs_s1", "runs/compare_20261217/side_straight005.csv", None),
+    "sidelegs 0.10": ("runs/crawl_sidelegs_s1", "runs/compare_20261217/side_straight010.csv", None),
+    "R2 off 0.05": ("runs/bittle_step_s1", (0.05, 0.0), "walks"), "half R2 0.05": ("runs/bittle_step_s1", (0.05, 1.0), "fell"),
+    "full R2 0.05": ("runs/bittle_step_s1", (0.05, 2.0), "always falls"),
+    "1.1 at 0.10": ("pretrained/bittle_crawl", (0.10, 0.0), "never falls"), "1.1 at 0.20": ("pretrained/bittle_crawl", (0.20, 0.0), "never falls"),
 }
 
 
@@ -48,41 +64,59 @@ def evaluate(kind, payload, cands):
     return _pool.map(_job, [(kind, payload, c) for c in cands], chunksize=1)
 
 
-def build_payload(run, robot, other):
+def build_payload(run, blob, robot):
     sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
     import numpy as np
 
     import fit_model as F
     from bittle_rl_controller import export
     pol = {}
-    for name, r in (("walk", run), ("other", other)):
-        pack, _ = export.build_pack(r)
-        defs = [f"-DIK_{k}_MAX_CM={pack.ik[v]}f" for k, v in (("DROP", "drop_max_cm"), ("LIFT", "lift_max_cm")) if pack.ik.get(v)]
-        pol[name] = (export.pack_bin(pack), defs, json.load(open(Path(r) / "config.json"))["model"])
-    walks = []
-    for f in robot:
-        rec = F.load_robot(f)
-        walks.append((rec["cmd"], F.features(rec, F.segments(rec["cmd"]))))
-        print(f"  {rec['name']}: roll rate {walks[-1][1][0]['size']:.0f}, pitch rate {walks[-1][1][0]['size_pitch']:.0f} deg/s, "
-              f"swing {walks[-1][1][0]['left'] + walks[-1][1][0]['right']:.0f} deg")
 
-    def cmd(v, lift):
-        return np.tile([v, 0.0, 0.0, lift], (400, 1)).astype(float)
-    checks = [("walk: R2 off 0.05", cmd(.05, 0)), ("walk: half R2 0.05", cmd(.05, 1)), ("walk: full R2 0.05", cmd(.05, 2)),
-              ("walk: full R2 0.10", cmd(.10, 2)), ("other: 1.1 at 0.10", cmd(.10, 0)), ("other: 1.1 at 0.20", cmd(.20, 0))]
-    return {"policies": pol, "walks": walks, "checks": checks}
+    def policy(r, data=None):
+        pack, _ = export.build_pack(str(ROOT / r))
+        defs = [f"-DIK_{k}_MAX_CM={pack.ik[v]}f" for k, v in (("DROP", "drop_max_cm"), ("LIFT", "lift_max_cm")) if pack.ik.get(v)]
+        return data or export.pack_bin(pack), defs, json.load(open(ROOT / r / "config.json"))["model"]
+    pol["walk"] = policy(run, Path(ROOT / blob).read_bytes() if blob else None)
+    walks, names = [], []
+    for f in robot:
+        f, _, until = f.partition("@")
+        rec = F.load_robot(str(ROOT / f))
+        n = int(float(until) / F.DT) if until else len(rec["cmd"])
+        rec = {k: v if k == "name" else v[:n] for k, v in rec.items()}
+        segs = F.segments(rec["cmd"])
+        assert len(segs) == 1, (f, segs)
+        walks.append((rec["cmd"], F.features(rec, segs)))
+        names.append(rec["name"])
+        g = walks[-1][1][0]
+        print(f"  {rec['name']}: roll rate {g['size']:.0f}, pitch rate {g['size_pitch']:.0f} deg/s, swing {g['left'] + g['right']:.0f} deg")
+    checks, real = [], {}
+    for name, (r, what, seen) in CHECKS.items():
+        pol.setdefault(r, policy(r))
+        if isinstance(what, str):
+            rec = F.load_robot(str(ROOT / what))
+            cmd, seen = rec["cmd"], f"{np.degrees(np.std(rec['wx'][F.SETTLE:])):.0f} deg/s"
+        else:
+            cmd = np.tile([what[0], 0.0, 0.0, what[1]], (400, 1)).astype(float)
+        checks.append((name, r, cmd, 2.0))
+        real[name] = seen
+    return {"policies": pol, "walks": walks, "checks": checks}, names, real
 
 
 @app.local_entrypoint()
-def main(run: str, robot: str, other: str = "pretrained/bittle_crawl", fit: str = "stiffness,damping,paw_t,paw_d,friction,servo",
+def main(robot: str, run: str = "pretrained/bittle_crawl", blob: str = "runs/feedforward_zero/export/policy.bin",
+         fit: str = "stiffness,damping,play,gear,friction,servo,kp,batt,height",
          fix: str = "", rounds: int = 6, size: int = 960, out: str = "runs/_logs/fit_modal.json", seed: int = 0):
     import time
 
     import numpy as np
-    base = {"stiffness": 3.0, "damping": 0.003, "paw_t": 0.005, "paw_d": 1.0, "friction": 0.8, "servo": 0.0, "kp": 5.0, "gear": 0.0}
+    base = {"stiffness": 3.0, "damping": 0.003, "knee_stiffness": 0.0, "knee_damping": 0.001, "play": 0.0, "paw_t": 0.005, "paw_d": 1.0,
+            "friction": 1.0, "servo": 0.0, "kp": 5.0, "gear": 0.0, "batt": 0.0, "height": 0.0}
+    known = {"weaker spring": {**base, "stiffness": 0.85, "damping": 0.001, "paw_t": 0.03},
+             "only soft sideways": {**base, "stiffness": 0.8, "damping": 0.0005},
+             "soft sideways, 3 mm back": {**base, "stiffness": 0.8, "damping": 0.0005, "batt": -3.0}}
     base.update({k: float(v) for k, v in (x.split("=") for x in fix.split(",") if x)})
     names = [n for n in fit.split(",") if n not in {x.split("=")[0] for x in fix.split(",") if x}]
-    payload = build_payload(run, robot.split(","), other)
+    payload, walk_names, real = build_payload(run, blob, robot.split(","))
     lo, hi, log = (np.array([RANGES[n][i] for n in names]) for i in range(3))
     lo, hi = np.where(log, np.log(lo), lo), np.where(log, np.log(hi), hi)
 
@@ -111,12 +145,21 @@ def main(run: str, robot: str, other: str = "pretrained/bittle_crawl", fit: str 
     print(f"\n{len(good)} equally good solutions:")
     for n, a, b, c in zip(names, good.min(0), np.median(good, 0), good.max(0)):
         print(f"  {n:<10} {a:8.4f} .. {b:8.4f} .. {c:8.4f}")
-    final = run_all("check", best)
-    for b, i, c in zip(best, order, final):
-        s = allr[i]
-        print("\n" + ", ".join(f"{k} {v:.4g}" for k, v in b.items()) + f"  -> error {s['total']:.2f}")
-        print("   " + ", ".join(f"{k} {s[k]:.2f}" for k in s if k not in ("sizes", "total")))
-        print("   walking (roll rate, pitch rate, swing):", s["sizes"])
-        print("   check, not fitted:", {k: f"{v[0]}/{v[1]} fell ({v[2]:.0f} deg)" for k, v in c.items()} if "error" not in c else c)
+    labels = [f"best {i + 1}" for i in range(len(best))] + list(known)
+    cands = best + list(known.values())
+    scores = [allr[i] for i in order[:5]] + run_all("score", list(known.values()))
+    final = run_all("check", cands)
+    robot_f = [f[0] for _, f in payload["walks"]]
+    print("\nwalking without control loop, roll rate / pitch rate / swing:\n  robot: " + " | ".join(
+        f"{n} {f['size']:.0f} {f['size_pitch']:.0f} {f['left'] + f['right']:.0f}" for n, f in zip(walk_names, robot_f)))
+    for name, b, s, c in zip(labels, cands, scores, final):
+        print(f"\n{name}: error {s['total']:.2f}   " + ", ".join(f"{k} {v:.3g}" for k, v in b.items()))
+        if "sizes" not in s or "error" in c:
+            print("   failed:", s.get("error"), c if "error" in c else "")
+            continue
+        print("   " + ", ".join(f"{k} {v:.2f}" for k, v in s.items() if isinstance(v, float) and k != "total"))
+        print("   taps [Hz, damping, deg/s] / calm [ms]:", {k: np.round(v, 2).tolist() for k, v in s["taps"].items()})
+        print("   walking:", " | ".join(" ".join(f"{x:.0f}" for x in z) for z in s["sizes"]))
+        print("   check, not fitted:", "; ".join(f"{k}: {v[0]}/{v[1]} fell, {v[3]:.0f} deg/s (robot {real[k]})" for k, v in c.items()))
     (ROOT / out).parent.mkdir(parents=True, exist_ok=True)
-    (ROOT / out).write_text(json.dumps([{"cand": b, "score": allr[i], "check": c} for b, i, c in zip(best, order, final)], indent=1))
+    (ROOT / out).write_text(json.dumps([{"name": n, "cand": b, "score": s, "check": c} for n, b, s, c in zip(labels, cands, scores, final)], indent=1))

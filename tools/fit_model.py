@@ -16,6 +16,7 @@ shows what the recordings can tell apart.
 """
 import argparse
 import csv
+import itertools
 import json
 import os
 import subprocess
@@ -41,10 +42,11 @@ PARAMS = {
     "upper_R": (0.0, -4.0, 4.0, "deg"), "lower_R": (0.0, -4.0, 4.0, "deg"),
     **{f"servo_{n}": (0.0, -3.0, 3.0, "deg") for n in SERVOS}, "friction": (1.0, 0.5, 1.2, ""),
     "paw_t": (0.005, 0.005, 0.05, "s"), "paw_d": (1.0, 0.1, 1.0, ""), "kp": (5.0, 0.5, 10.0, "N m/rad"),
-    "gear": (0.0, 0.0, 4.0, "deg"), "filter": (1.0, 0.0, 1.0, ""),
+    "gear": (0.0, 0.0, 4.0, "deg"), "knee_stiffness": (0.0, 0.2, 6.0, "N m/rad"), "knee_damping": (0.001, 0.0001, 0.01, "N m s/rad"),
+    "filter": (1.0, 0.0, 1.0, ""),
 }
 ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R",
-         *(f"servo_{n}" for n in SERVOS), "friction", "paw_t", "paw_d", "kp", "gear", "filter")
+         *(f"servo_{n}" for n in SERVOS), "friction", "paw_t", "paw_d", "kp", "gear", "knee_stiffness", "knee_damping", "filter")
 
 
 class Simulator:
@@ -70,12 +72,11 @@ class Simulator:
         with open(os.path.join(run_dir, "config.json")) as f:
             model = json.load(f)["model"]
         self.xml = {}
-        for flex in (0, 1):                # the passive joints exist only where they are used
-            for play in (0, 1):
-                path = os.path.join(self.dir, f"model_{flex}{play}.xml")
-                with open(path, "w") as f:
-                    f.write(physics.build_model_xml({**model, "leg_flex_stiffness": 3.0 * flex, "leg_play_deg": 1.0 * play}))
-                self.xml[flex, play] = path
+        for flex, play, knee in itertools.product((0, 1), repeat=3):     # the passive joints exist only where they are used
+            path = os.path.join(self.dir, f"model_{flex}{play}{knee}.xml")
+            with open(path, "w") as f:
+                f.write(physics.build_model_xml({**model, "leg_flex_stiffness": 3.0 * flex, "leg_play_deg": 1.0 * play, "knee_flex_stiffness": 3.0 * knee}))
+            self.xml[flex, play, knee] = path
 
     def run(self, jobs):
         """jobs: [(params dict, commands (T, 4) [vx, omega, drop, lift], seed)] -> list of {column: (T,)}."""
@@ -84,7 +85,7 @@ class Simulator:
         def one(job):
             par, cmd, seed = job
             v = {**{k: p[0] for k, p in PARAMS.items()}, **par}
-            xml = self.xml[int(v["stiffness"] > 0), int(v["play"] > 0.02)]
+            xml = self.xml[int(v["stiffness"] > 0), int(v["play"] > 0.02), int(v["knee_stiffness"] > 0)]
             line = " ".join(f"{v[k]:.8g}" for k in ORDER) + f" {seed}\n"
             r = subprocess.run([self.exe, self.blob, xml, files[id(cmd)]], input=line.encode(), capture_output=True, check=True)
             return dict(zip(COLS, np.frombuffer(r.stdout, np.float32).reshape(len(cmd), len(COLS)).T))
