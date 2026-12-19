@@ -169,8 +169,8 @@ class BittleEnv(Env):
                  ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3,
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
-                 cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0),
-                 servo_error_deg: float = 0.0, cog_rand_mm=(0.0, 0.0), **reward):
+                 cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0), cmd_lift_vx_range=(),
+                 cmd_lift_backward: bool = True, servo_error_deg: float = 0.0, cog_rand_mm=(0.0, 0.0), **reward):
         """cmd_schedule: [(t_s, vx[, curvature[, drop_cm[, lift_cm]]]), ...] piecewise-constant command
         over episode time instead of random sampling (evaluation, video, export).
         Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
@@ -179,11 +179,15 @@ class BittleEnv(Env):
         cmd_drop_max_cm > 0: body height command, 0 .. max cm below the default stance, drawn with
         its own timer; the applied drop is rate-limited (ik_gait_gen.drop_step) and observed.
         cmd_lift_max_cm > 0: higher steps, same scheme; the lift is 0 while the body is lowered
-        (ik_gait_gen.lift_step).
+        (ik_gait_gen.lift_step). cmd_lift_vx_range = (min, max) forward speed at full lift: random forward
+        commands are mapped into a range that narrows linearly with the applied lift, as the firmware
+        does with the stick (ik_gait_gen.lift_speed); () = off. cmd_lift_backward False: the lift goes to 0
+        while the random command is backward (firmware POLICY_LIFT_BACKWARD 0). Schedules are used as
+        given (they set speed and lift directly).
         servo_error_deg: every servo holds an angle that is off by U(+- this), drawn per episode;
         the policy sees the commanded angles, not the error (as on the robot).
         cog_rand_mm: centre of gravity of the whole robot off by U(+- this) [front-back, sideways], drawn
-        per episode, not observed."""
+        per episode; the policy does not see it, the critic does (scaled to -1 .. 1)."""
         _cfg = {**DEFAULTS["reward"], **reward}
         self._cmd_vx_range = tuple(float(v) for v in cmd_vx_range)
         self._cmd_resample_s = tuple(float(v) for v in cmd_resample_s)
@@ -223,6 +227,13 @@ class BittleEnv(Env):
         self._lift_resample_s = tuple(float(v) for v in cmd_lift_resample_s)
         if self._lift_on and not self._drop_on:
             raise ValueError("command.lift_max_cm needs command.drop_max_cm > 0 (obs / firmware layout)")
+        self._lift_vx = tuple(float(v) for v in cmd_lift_vx_range) if cmd_lift_vx_range else None
+        if self._lift_vx is not None and (not self._lift_on or len(self._lift_vx) != 2
+                                          or not 0.0 < self._lift_vx[0] <= self._lift_vx[1]):
+            raise ValueError("command.lift_vx_range: [min, max] > 0, and needs command.lift_max_cm > 0")
+        # the lift rules for random commands (schedules set speed and lift directly)
+        self._lift_vx_on = self._lift_vx is not None and self._sched_t is None
+        self._lift_back_off = not bool(cmd_lift_backward) and self._sched_t is None
         if xml_path is None:
             xml_path = MODEL_XML
         self.sys = mjcf.load(xml_path)
@@ -290,7 +301,7 @@ class BittleEnv(Env):
     @property
     def observation_size(self) -> Dict[str, int]:
         n_pol = 22 + ik_gait_gen.N_PARAMS + 2 + 4 + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41
-        return {"state": n_pol, "privileged_state": n_pol + 43}            # 82
+        return {"state": n_pol, "privileged_state": n_pol + 43 + 2 * int(self._cog_on)}   # 82 (+ 2: centre of gravity)
 
     @property
     def action_size(self) -> int:
@@ -405,15 +416,18 @@ class BittleEnv(Env):
         lo, hi = self._lift_resample_s
         return jax.random.uniform(key, (), minval=lo, maxval=hi)
 
-    def _lift_info_reset(self, key, drop):
-        """Episodes also start lifted (trigger held when the stick moves), never while lowered."""
+    def _lift_info_reset(self, key, drop, cmd):
+        """Episodes also start lifted (trigger held when the stick moves), never while lowered
+        (nor walking backward, if the lift is off there)."""
         k_d, k_t, k_r = jax.random.split(key, 3)
         target = self._sched_l[0] if self._sched_t is not None else self._sample_lift(k_d)
         lift = jp.where(drop > 0.0, 0.0, target)
+        if self._lift_back_off:
+            lift = jp.where(cmd[0] < 0.0, 0.0, lift)
         return {"lift": lift, "lift_first": lift, "lift_target": target, "lift_target_first": target,
                 "lift_timer": self._sample_lift_timer(k_t), "lift_rng": k_r}
 
-    def _lift_command_step(self, info, first, step_counter, drop_next):
+    def _lift_command_step(self, info, first, step_counter, drop_next, cmd_next):
         """(lift of this step = in the current obs, lift of the next obs, info updates)."""
         cur = jp.where(first, info["lift_first"], info["lift"])
         if self._sched_t is not None:
@@ -427,8 +441,16 @@ class BittleEnv(Env):
         expired = timer <= 0.0
         target = jp.where(expired, self._sample_lift(k_d), target)
         timer = jp.where(expired, self._sample_lift_timer(k_t1), timer)
-        nxt = ik_gait_gen.lift_step(cur, target, self._lift_max, drop_next, self.dt)
+        applied = jp.where(cmd_next[0] < 0.0, 0.0, target) if self._lift_back_off else target   # trigger held
+        nxt = ik_gait_gen.lift_step(cur, applied, self._lift_max, drop_next, self.dt)
         return cur, nxt, {"lift": nxt, "lift_target": target, "lift_timer": timer, "lift_rng": rng}
+
+    def _lift_cmd(self, cmd, lift):
+        """The command as the policy gets it: with command.lift_vx_range the lift narrows the forward
+        speed range (firmware stick mapping); otherwise unchanged."""
+        if not self._lift_vx_on:
+            return cmd
+        return ik_gait_gen.lift_speed(cmd, lift, self._lift_max, self._cmd_vx_range, self._lift_vx)
 
     # ------------------------------------------------------------------ reset / step
     def reset(self, rng: jp.ndarray) -> State:
@@ -442,7 +464,9 @@ class BittleEnv(Env):
             drop_info = self._drop_info_reset(jax.random.fold_in(rng, 11))
             init_joint_angles = drop_info["start_angles"]
             q = q.at[2].add(-0.01 * drop_info["drop"])
-        lift_info = self._lift_info_reset(jax.random.fold_in(rng, 13), drop_info["drop"]) if self._lift_on else {}
+        cmd_rng, k_v, k_t = jax.random.split(rng, 3)
+        cmd = self._schedule_cmd(0.0) if self._sched_t is not None else self._sample_cmd(k_v)
+        lift_info = self._lift_info_reset(jax.random.fold_in(rng, 13), drop_info["drop"], cmd) if self._lift_on else {}
         init_joint_angles = init_joint_angles + jax.random.uniform(rng1, (self._n_joints,), minval=-0.05, maxval=0.05)
         q = q.at[self._joint_qpos_ids].set(init_joint_angles)
         base_vel_noise = jax.random.uniform(rng2, (6,), minval=jp.array([-0.1, -0.1, -0.05, -0.2, -0.2, -0.2]),
@@ -457,13 +481,12 @@ class BittleEnv(Env):
         init_joint_angs_norm = (init_joint_angles - self._default_angles) / self._joint_range
         ik_info = {"ik_params": ik_gait_gen.initial_params(), "ik_phase": jp.array(0.0),
                    "ik_dphi": jp.zeros(4), "ik_dir": jp.array(1.0)}
-        cmd_rng, k_v, k_t = jax.random.split(rng, 3)
-        cmd = self._schedule_cmd(0.0) if self._sched_t is not None else self._sample_cmd(k_v)
+        cmd_obs = self._lift_cmd(cmd, lift_info.get("lift"))
         obs = self._get_obs(sim_state, init_joint_angs_norm, self._ik_last(ik_info),
                             swing_ema=jp.full(4, 0.25), t_since=jp.zeros(4), joint_amp=jp.zeros(8),
-                            joint_mean=jp.zeros(8), cmd=cmd,
+                            joint_mean=jp.zeros(8), cmd=cmd_obs,
                             joint_vel=jp.zeros(8) if self._fw_vel_obs else None, drop=drop_info.get("drop"),
-                            lift=lift_info.get("lift"))
+                            lift=lift_info.get("lift"), cog=jp.zeros(2) if self._cog_on else None)
         info = {
             "step_counter": jp.array(0, dtype=jp.int32),
             # read by brax PPO (bootstrap_on_timeout); kept 0 as in the baseline training, so
@@ -480,6 +503,7 @@ class BittleEnv(Env):
             "in_air": jp.zeros(4),                  # hysteresis foot state
             "yaw_ema": jp.array(0.0),               # EMA of the body yaw rate [rad/s]
             "cmd": cmd,                             # command in the current obs [vx m/s, yaw rate rad/s]
+                                                    # (before the lift narrows the speed range, _lift_cmd)
             "cmd_first": cmd,                       # command in the reset obs (see _command_step)
             "psi_ref": jp.array(0.0),               # heading reference [rad]
             "cmd_timer": self._sample_timer(k_t),
@@ -540,7 +564,6 @@ class BittleEnv(Env):
         first_step = state.info.get("steps", jp.array(-1.0)) == 0
         step_counter = jp.where(first_step, 0, state.info["step_counter"]) + 1
         cmd_cur, cmd_next, cmd_info = self._command_step(state.info, first_step, step_counter)
-        target_vx = cmd_cur[0]
         drop_cur = drop_next = lift_cur = lift_next = None
         centre_x, centre_h = self._ik_cx, self._ik_ch
         if self._drop_on:
@@ -548,8 +571,11 @@ class BittleEnv(Env):
             cmd_info = {**cmd_info, **drop_info}
             centre_x, centre_h = ik_gait_gen.lowered_stance(centre_x, centre_h, drop_cur)
         if self._lift_on:
-            lift_cur, lift_next, lift_info = self._lift_command_step(state.info, first_step, step_counter, drop_next)
+            lift_cur, lift_next, lift_info = self._lift_command_step(state.info, first_step, step_counter, drop_next,
+                                                                     cmd_next)
             cmd_info = {**cmd_info, **lift_info}
+        cmd_cur, cmd_next = self._lift_cmd(cmd_cur, lift_cur), self._lift_cmd(cmd_next, lift_next)
+        target_vx = cmd_cur[0]
 
         # IK gait: action -> gait parameters (rate-limited) -> phase -> foot path -> 2-link IK
         npar = ik_gait_gen.N_PARAMS
@@ -591,6 +617,7 @@ class BittleEnv(Env):
             phys_angs = phys_angs + error
         actuator_targets = phys_angs[self._actuator_from_joint]
         sys = self.sys
+        cog = None
         if self._cog_on:
             c_rng, c_key = jax.random.split(state.info["cog_rng"])
             cog = jp.where(first_step, self._cog_rand * jax.random.uniform(c_key, (2,), minval=-1.0, maxval=1.0), state.info["cog_mm"])
@@ -663,7 +690,7 @@ class BittleEnv(Env):
                             prev_paw_pos=ep["prev_paw_pos"], swing_ema=swing_ema, t_since=t_since,
                             joint_amp=jp.sqrt(joint_var_ema + 1e-8), contact=contact,
                             joint_mean=joint_mean_ema, cmd=cmd_next, psi_ref=psi_next, joint_vel=fw_vel,
-                            drop=drop_next, lift=lift_next)
+                            drop=drop_next, lift=lift_next, cog=cog)
 
         new_info = dict(state.info)
         new_info.update({
@@ -730,8 +757,9 @@ class BittleEnv(Env):
 
     def _get_obs(self, sim_state, joint_angs_norm, last_action, air_time=None, prev_paw_pos=None,
                  swing_ema=None, t_since=None, joint_amp=None, contact=None, joint_mean=None, cmd=None,
-                 psi_ref=None, joint_vel=None, drop=None, lift=None) -> Dict[str, jp.ndarray]:
-        """Policy observation (39; 40 with the body height, 41 with the higher steps too) and privileged critic observation (+ 43)."""
+                 psi_ref=None, joint_vel=None, drop=None, lift=None, cog=None) -> Dict[str, jp.ndarray]:
+        """Policy observation (39; 40 with the body height, 41 with the higher steps too) and privileged critic
+        observation (+ 43; + 2 more with a random centre of gravity: offset / range)."""
         if air_time is None:
             air_time = jp.zeros(4)
         if prev_paw_pos is None:
@@ -771,6 +799,8 @@ class BittleEnv(Env):
             jp.clip(t_since / T_SINCE_NORM, 0.0, 1.0),                # 4
             jp.clip(joint_amp, 0.0, 1.0),                             # 8
             jp.clip(joint_mean, -1.0, 1.0),                           # 8
+            *([cog / jp.asarray(np.where(self._cog_rand > 0, self._cog_rand, 1.0), jp.float32)]
+              if self._cog_on else []),                               # 2 (critic knows the centre of gravity)
         ])
         return {"state": policy_obs, "privileged_state": privileged_obs}
 
@@ -804,6 +834,7 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_p_drop_full=c.get("p_drop_full", 0.2), cmd_drop_resample_s=c.get("drop_resample_s", (1.0, 4.0)),
               cmd_lift_max_cm=c.get("lift_max_cm", 0.0), cmd_p_lift_zero=c.get("p_lift_zero", 0.45),
               cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
+              cmd_lift_vx_range=tuple(c.get("lift_vx_range") or ()), cmd_lift_backward=c.get("lift_backward", True),
               servo_error_deg=mdl.get("servo_error_deg", 0.0), cog_rand_mm=mdl.get("cog_rand_mm", (0.0, 0.0)))
     kw.update(overrides)
     return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])

@@ -148,6 +148,10 @@ def build_pack(run_dir, ckpt=None):
           "cmd_vx_max": float(c["vx_range"][1]),
           # backward top speed [m/s, > 0]: -min(vx_back_range); 0.05 (the firmware default) if none
           "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05])), "drop_max_cm": drop_max, "lift_max_cm": lift_max}
+    if lift_max > 0:
+        if c.get("lift_vx_range"):          # trained speed range at full lift = the stick range there
+            ik["cmd_vx_min_lift"], ik["cmd_vx_lift"] = (float(v) for v in c["lift_vx_range"])
+        ik["lift_backward"] = bool(c.get("lift_backward", True))
     step = f"@{ckpt}" if ckpt else ""
     name = f"{cfg.get('run_name', os.path.basename(run_dir.rstrip('/')))}{step}"[:NAME_LEN - 1]
     pack = PolicyPack(name=name, layers=layers, cfg=firmware_constants(xml, *model_pose_range(cfg)),
@@ -343,7 +347,8 @@ def main(argv=None):
         if not 0.03 <= args.cmd_vx_min_lift <= pack.ik.get("cmd_vx_lift", pack.ik["cmd_vx_max"]):
             raise SystemExit("--cmd-vx-min-lift: must be within 0.03 .. top speed at full lift")
         pack.ik["cmd_vx_min_lift"] = args.cmd_vx_min_lift
-    pack.ik["lift_backward"] = not args.no_lift_backward
+    if args.no_lift_backward:
+        pack.ik["lift_backward"] = False
     if args.shoulder_max is not None:
         if not 60.0 <= args.shoulder_max <= 80.0:
             raise SystemExit("--shoulder-max: must be within 60 .. 80 deg")

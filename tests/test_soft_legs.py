@@ -112,16 +112,17 @@ def test_servo_error_reaches_the_servo_but_not_the_policy():
     np.testing.assert_allclose(info[2][2], (command - np.asarray(base._default_angles)) / np.asarray(base._joint_range), atol=1e-5)
 
 
-def test_bittle_step_model_swings_like_the_real_one():
+def test_soft_leg_model_swings_like_the_real_one():
     """Finger taps on the standing robot (2026-12-16): sideways 5-7 swings/s with a damping ratio of
-    0.05-0.11. Full training model (configs/bittle_step.yaml) with its own solver settings and time step."""
+    0.05-0.11. Model with the soft legs fitted to them (leg_flex 0.8 / 0.0005), own solver settings and time step."""
     import os
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     import tap_test
     root = os.path.join(os.path.dirname(__file__), "..")
-    cfg = config.build(os.path.join(root, "configs", "bittle_step.yaml"))
-    m = mujoco.MjModel.from_xml_string(physics.build_model_xml(cfg["model"]))
+    cfg = config.build(os.path.join(root, "configs", "bittle_crawl.yaml"))
+    m = mujoco.MjModel.from_xml_string(physics.build_model_xml(
+        dict(cfg["model"], leg_flex_stiffness=0.8, leg_flex_damping=0.0005)))
     d = mujoco.MjData(m)
     physics.set_pose(m, d)
     b, dt, rows = m.body("body").id, m.opt.timestep, []

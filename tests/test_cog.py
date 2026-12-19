@@ -52,13 +52,21 @@ def test_drawn_once_per_episode_and_not_observed():
     from brax.envs.wrappers import training as wrappers
     env = wrappers.wrap(make_env(CFG), episode_length=8, action_repeat=1)
     s = env.reset(jax.random.split(jax.random.PRNGKey(1), 256))
-    step, cog = jax.jit(env.step), []
+    step, cog, priv = jax.jit(env.step), [], []
     for _ in range(16):
         s = step(s, jp.zeros((256, 13)))
         cog.append(np.asarray(s.info["cog_mm"]))
+        priv.append(np.asarray(s.obs["privileged_state"]))
     cog = np.array(cog)
     assert (cog[:8] == cog[0]).all() and (cog[8:] == cog[8]).all() and (cog[0] != cog[8]).all()
     for i, limit in enumerate((4.0, 2.0)):
         assert 0.95 * limit < np.abs(cog[..., i]).max() <= limit and abs(cog[..., i].mean()) < 0.15 * limit
     assert s.obs["state"].shape == (256, 40)                   # same inputs as version 1.1
+    # the critic knows it: last 2 values = offset / range, from the first step of the episode on (the last
+    # step of an episode returns brax's restored reset obs, which has 0 there)
+    for k in (0, 6, 8, 14):
+        np.testing.assert_allclose(priv[k][:, -2:], cog[k] / [4.0, 2.0], atol=1e-6)
+    np.testing.assert_array_equal(priv[15][:, -2:], 0.0)
+    np.testing.assert_allclose(np.asarray(s.obs["privileged_state"][:, :40]), np.asarray(s.obs["state"]))
+    assert make_env(CFG).observation_size == {"state": 40, "privileged_state": 85}
     assert "cog_mm" not in make_env(config.build(os.path.join(ROOT, "configs", "bittle_crawl.yaml"))).reset(jax.random.PRNGKey(0)).info

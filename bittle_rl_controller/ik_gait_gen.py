@@ -165,6 +165,22 @@ def lift_step(prev, target, lift_max, drop, dt):
     return prev + jp.clip(jp.where(drop > 0.0, 0.0, target) - prev, -step, step)
 
 
+def lift_speed(cmd, lift, lift_max, vx_range, lift_vx_range):
+    """Command [vx, omega] with the forward speed range narrowed by the lift, as the firmware does with
+    the stick (vxFwdMin / vxFwdMax): vx in vx_range = (lo, hi) is mapped linearly into
+    (vmin, vmax), which go from vx_range at lift 0 to lift_vx_range at lift_max. The curvature
+    stays (omega scales with vx). Backward commands are not changed."""
+    lo, hi = vx_range
+    llo, lhi = lift_vx_range
+    f = jp.clip(lift / lift_max, 0.0, 1.0)
+    vmin, vmax = lo + (llo - lo) * f, hi + (lhi - hi) * f
+    vx = cmd[0]
+    fwd = vx > 0.0
+    vx_new = jp.where(fwd, vmin + (vx - lo) / (hi - lo) * (vmax - vmin), vx)
+    omega = jp.where(fwd, cmd[1] * vx_new / jp.where(fwd, vx, 1.0), cmd[1])
+    return jp.stack([vx_new, omega])
+
+
 def swing_heights(params, lift=None):
     """Swing height per leg (LF RF LB RB) [cm]: the gait parameters plus the lift."""
     front, rear = params[4], params[5]

@@ -91,6 +91,17 @@ def test_ik_layer_matches_env(setup):
     assert np.abs(obs[:, 14:22] - env_obs[:, 14:22]).max() < 2e-3
 
 
+def test_header_takes_the_r2_speeds_from_the_config(setup, tmp_path):
+    """command.lift_vx_range / lift_backward of the training config become the firmware's stick range with R2."""
+    import copy
+    from bittle_rl_controller import export
+    pack = copy.deepcopy(setup[1])
+    export.write_header(pack, str(tmp_path / "h.h"))
+    text = (tmp_path / "h.h").read_text()
+    for d in ("POLICY_CMD_VX_MIN_LIFT 0.050", "POLICY_CMD_VX_MAX_LIFT 0.120", "POLICY_LIFT_BACKWARD 0"):
+        assert f"#define {d}" in text, d
+
+
 def test_header(setup, tmp_path):
     from bittle_rl_controller import export
     _, pack, _, _ = setup

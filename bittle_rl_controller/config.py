@@ -62,6 +62,9 @@ DEFAULTS = {
         "p_lift_zero": 0.45,           # probability of normal steps
         "p_lift_full": 0.2,            # probability of the highest steps; else U(0, lift_max_cm)
         "lift_resample_s": [1.0, 4.0],  # a new lift every U(...) seconds, independent of speed and height
+        "lift_vx_range": [],           # [min, max] forward speed at full lift [m/s]: the speed range narrows
+                                       # linearly with the lift, as the firmware's stick range; [] = off
+        "lift_backward": True,         # False: no higher steps while walking backward (firmware: R2 off there)
     },
     "model": {
         # Measured servo / robot model (P1S datasheet + fits of step / chirp tests on the robot)
