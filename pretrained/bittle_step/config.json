@@ -1,0 +1,161 @@
+{
+  "description": "bittle_step: walking, crawling (L2) and higher steps (R2) with balance, measured robot model",
+  "reward": {
+    "fac_vel_tracking": 5.0,
+    "fac_yaw_track": 2.0,
+    "yaw_track_sigma": 0.08,
+    "yaw_track_tau_s": 0.25,
+    "fac_heading": 50.0,
+    "fac_lateral": 10.0,
+    "fac_orient_roll": 25.0,
+    "fac_slew": 0.016,
+    "slew_limit_deg_s": 900.0,
+    "fac_ik_smooth": 5.0,
+    "fallen_up_threshold": 0.0,
+    "fall_cost": 20.0,
+    "lift_height": 0.008
+  },
+  "command": {
+    "vx_range": [
+      0.03,
+      0.2
+    ],
+    "resample_s": [
+      2.0,
+      5.0
+    ],
+    "obs_scale": 0.1,
+    "curv_max": 2.5,
+    "p_straight": 0.25,
+    "yaw_obs_scale": 0.25,
+    "vx_back_range": [
+      -0.2,
+      -0.03
+    ],
+    "p_back": 0.3,
+    "curv_back": true,
+    "drop_max_cm": 1.4,
+    "p_drop_zero": 0.55,
+    "p_drop_full": 0.2,
+    "drop_resample_s": [
+      1.0,
+      4.0
+    ],
+    "lift_max_cm": 1.75,
+    "p_lift_zero": 0.45,
+    "p_lift_full": 0.2,
+    "lift_resample_s": [
+      1.0,
+      4.0
+    ],
+    "lift_vx_range": [
+      0.03,
+      0.08
+    ],
+    "lift_backward": false,
+    "lift_slow_power": 1.0
+  },
+  "model": {
+    "kp": 0.661,
+    "forcerange": 0.3,
+    "damping": 0.01719,
+    "armature": 5e-05,
+    "frictionloss": 0.02,
+    "battery_pos": [
+      0.0056,
+      -0.0056,
+      -0.015
+    ],
+    "leg_flex_stiffness": 0.0,
+    "leg_flex_damping": 0.003,
+    "knee_flex_stiffness": 0.0,
+    "knee_flex_damping": 0.001,
+    "leg_play_deg": 0.0,
+    "paw_friction": 0.58,
+    "floor_friction": 0.58,
+    "body_mass_g": 101.0,
+    "battery_mass_g": 58.0,
+    "cog_offset_mm": [
+      0.0,
+      0.0
+    ],
+    "servo_error_deg": 0.0,
+    "cog_rand_mm": [
+      4.0,
+      2.0
+    ],
+    "act_delay_steps": 2,
+    "joint_vel_obs": "firmware",
+    "default_pose_deg": [
+      51.0,
+      -5.0,
+      51.0,
+      -5.0,
+      72.0,
+      3.0,
+      72.0,
+      3.0
+    ],
+    "joint_range_deg": [
+      40.0,
+      20.0,
+      40.0,
+      20.0,
+      40.0,
+      50.0,
+      40.0,
+      50.0
+    ],
+    "ik_param_rate_s": 0.3,
+    "ik_phase_shift": 0.1,
+    "ik_phase_shift_rate_s": 0.3,
+    "ik_lean": 2,
+    "ik_swing_min": 0.2
+  },
+  "ppo": {
+    "num_timesteps": 60000000,
+    "episode_length": 250,
+    "action_repeat": 1,
+    "num_envs": 8192,
+    "unroll_length": 20,
+    "num_minibatches": 32,
+    "num_updates_per_batch": 4,
+    "batch_size": 256,
+    "clipping_epsilon": 0.2,
+    "learning_rate": 0.0003,
+    "entropy_cost": 0.005,
+    "discounting": 0.97,
+    "normalize_observations": false,
+    "num_evals": 13,
+    "num_eval_envs": 128,
+    "max_grad_norm": 1.0,
+    "learning_rate_schedule": null,
+    "desired_kl": 0.01,
+    "bootstrap_on_timeout": true,
+    "seed": 1,
+    "log_training_metrics": true,
+    "training_metrics_steps": 1000000
+  },
+  "network": {
+    "policy_layers": [
+      128,
+      64,
+      32
+    ],
+    "value_layers": [
+      128,
+      64,
+      32
+    ],
+    "activation": "leaky_relu"
+  },
+  "symmetry": {
+    "weight": 4.0
+  },
+  "early_stop": {
+    "enabled": true,
+    "drop": 10.0,
+    "min_best": 3.0
+  },
+  "run_name": "bittle_step"
+}

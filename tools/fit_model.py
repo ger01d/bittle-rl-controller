@@ -44,9 +44,12 @@ PARAMS = {
     "paw_t": (0.005, 0.005, 0.05, "s"), "paw_d": (1.0, 0.1, 1.0, ""), "kp": (5.0, 0.5, 10.0, "N m/rad"),
     "gear": (0.0, 0.0, 4.0, "deg"), "knee_stiffness": (0.0, 0.2, 6.0, "N m/rad"), "knee_damping": (0.001, 0.0001, 0.01, "N m s/rad"),
     "filter": (1.0, 0.0, 1.0, ""),
+    "force": (0.3, 0.1, 1.0, "N m"), "armature": (1.0, 0.1, 3.0, "x"), "sdamp": (1.0, 0.3, 3.0, "x"),
+    "body_g": (111.0, 80.0, 130.0, "g"), "battery_g": (68.0, 40.0, 80.0, "g"),
 }
 ORDER = ("stiffness", "damping", "play", "com", "batt", "height", "imu", "slope_x", "slope_y", "upper_R", "lower_R",
-         *(f"servo_{n}" for n in SERVOS), "friction", "paw_t", "paw_d", "kp", "gear", "knee_stiffness", "knee_damping", "filter")
+         *(f"servo_{n}" for n in SERVOS), "friction", "paw_t", "paw_d", "kp", "gear", "knee_stiffness", "knee_damping", "filter",
+         "force", "armature", "sdamp", "body_g", "battery_g")
 
 
 class Simulator:
@@ -66,6 +69,10 @@ class Simulator:
             defs.append(f"-DIK_DROP_MAX_CM={pack.ik['drop_max_cm']}f")
         if pack.ik.get("lift_max_cm"):
             defs.append(f"-DIK_LIFT_MAX_CM={pack.ik['lift_max_cm']}f")
+        if abs(pack.ik.get("s_min", 0.2) - 0.2) > 1e-9:
+            defs.append(f"-DIK_S_MIN={pack.ik['s_min']}f")
+        if pack.ik.get("lean"):
+            defs.append(f"-DIK_LEAN={int(pack.ik['lean'])}")
         self.exe = os.path.join(self.dir, "fit_sim")
         subprocess.run(["g++", "-O2", "-std=c++17", *defs, f"-I{mj}/include", "-o", self.exe,
                         os.path.join(ROOT, "tools", "fit_sim.cpp"), lib, f"-Wl,-rpath,{mj}"], check=True)
@@ -75,7 +82,8 @@ class Simulator:
         for flex, play, knee in itertools.product((0, 1), repeat=3):     # the passive joints exist only where they are used
             path = os.path.join(self.dir, f"model_{flex}{play}{knee}.xml")
             with open(path, "w") as f:
-                f.write(physics.build_model_xml({**model, "leg_flex_stiffness": 3.0 * flex, "leg_play_deg": 1.0 * play, "knee_flex_stiffness": 3.0 * knee}))
+                f.write(physics.build_model_xml({**model, "leg_flex_stiffness": 3.0 * flex, "leg_play_deg": 1.0 * play,
+                                                 "knee_flex_stiffness": 3.0 * knee}))
             self.xml[flex, play, knee] = path
 
     def run(self, jobs):

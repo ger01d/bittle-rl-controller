@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+* **Higher steps:** the R2 trigger lifts the paws up to 1.75 cm higher (front; rear 0.75 times), to step over
+  cables and small edges. The forward speed range narrows to 0.03–0.08 m/s at full R2; no effect backward.
+* **Balance:** two new gait parameters let the policy shift the body forward/backward and sideways over the paws
+  (`model.ik_lean`, firmware `IK_LEAN`). New policy `pretrained/bittle_step` (43 inputs, 15 outputs), compiled
+  into both firmwares; config `configs/bittle_step.yaml`.
+* **Measured robot model** in `model/bittle.xml`: 249 g, servo speed from a step test on Bittle (top speed
+  ~1320°/s without load, model 1000°/s; kp 0.661, damping 0.01719, armature 5e-5), grip 0.58, centre of gravity
+  from the kitchen scale. **The battery has to be turned by 180° (connector to the front) and locked in the first
+  position counted from the back of the belly slot.**
+  `configs/bittle_walk.yaml` sets the model of 1.0 / 1.1 again, so `bittle_walk` / `bittle_crawl` train as before.
+* The robot model has no explicit inertial any more: brax merges the battery body into the main body, and with an
+  explicit inertial MuJoCo then drops the battery's mass (the training robot was 58 g too light). The centre of
+  gravity is set by the battery position (`model.battery_pos`, `model.cog_offset_mm`).
+* L2 lowers the body by up to 1.4 cm (2.0 in 1.1).
+* New settings: `model.ik_lean`, `ik_swing_min`, `floor_friction`, `body_mass_g`, `battery_mass_g`,
+  `cog_offset_mm`, `command.lift_*`; soft legs `model.leg_flex_*`, `knee_flex_*`, `leg_play_deg` (off).
+* Tools: servo speed test (`tools/robot.py servospeed`, developer firmware command `W`, `tools/servo_speed.py`);
+  model fit to recordings of Bittle (`tools/fit_model.py`, `modal_train/fit_modal.py --vmax/--clip`);
+  `export.py --cmd-vx-max`.
+
 ## 1.1.0 — 2026-12-16
 
 * **Crawling:** the L2 trigger lowers the body by up to 2 cm, continuously, while walking, turning or

@@ -1,17 +1,30 @@
-# bittle_balance (version 1.1 + varying centre of gravity) + higher steps: the R2 trigger raises the paws
-# during the swing. Works at normal height only: while the body is lowered (L2) the lift is 0.
-# With R2 the forward speed range narrows (as on the controller), and R2 has no effect walking backward.
-extends: bittle_balance.yaml
-description: "bittle_step: bittle_balance with higher steps, 0-1.75 cm (front) / 0-1.3 cm (rear)"
+# Higher steps (R2) on top of walking and crawling, in the robot model measured on Bittle (model/bittle.xml).
+# pretrained/bittle_step was trained with this config (ppo.seed 1, 60M steps).
+#  - R2 raises the paws during the swing, L2 lowers the body (only one at a time: while lowered the lift is 0).
+#    With R2 the forward speed range narrows as on the controller; R2 has no effect walking backward.
+#  - Two balance parameters of the gait: the policy shifts the body forward/backward and sideways over the paws.
+#  - Every simulated Bittle has its centre of gravity in a slightly different place.
+# The robot model needs the battery as it was weighed: turned by 180° (connector to the front) and locked in the
+# first position counted from the back of the belly slot.
+# Every value lives in bittle_rl_controller/config.py (DEFAULTS); this file only lists what differs.
+description: "bittle_step: walking, crawling (L2) and higher steps (R2) with balance, measured robot model"
 command:
-  lift_max_cm: 1.75               # highest step [cm above the normal swing], front; rear 0.75x. At 2.0 the
-                                  # knee servos touch the body now and then
-  drop_max_cm: 1.4                # lowest position [cm below the walking height]; at 2.0 the front knee servos
+  vx_range: [0.03, 0.20]          # forward speed [m/s]
+  vx_back_range: [-0.20, -0.03]   # backward speed [m/s]
+  curv_max: 2.5                   # curvature [1/m] (radius >= 0.4 m)
+  drop_max_cm: 1.4                # L2: lowest position [cm below the walking height]; at 2.0 the front knee servos
                                   # touch the floor
   p_drop_zero: 0.55               # share of normal height (the lift only works there)
-  p_lift_zero: 0.45               # share of normal steps -> with no lift backward about 45 % lowered,
-                                  # 34 % normal, 21 % lifted
+  lift_max_cm: 1.75               # R2: highest step [cm above the normal swing], front; rear 0.75x. At 2.0 the
+                                  # knee servos touch the body now and then
+  p_lift_zero: 0.45               # share of normal steps -> with no lift backward about 45 % lowered, 34 % normal,
+                                  # 21 % lifted
   p_lift_full: 0.2                # share of the highest steps (trigger fully pulled)
-  lift_resample_s: [1.0, 4.0]     # a new lift every 1-4 s, independent of speed, curve and height
-  lift_vx_range: [0.05, 0.12]     # forward speed at full R2 [m/s]; in between it narrows linearly from 0.03-0.20
+  lift_vx_range: [0.03, 0.08]     # forward speed at full R2 [m/s]; in between it narrows linearly from 0.03-0.20
   lift_backward: false            # normal steps when walking backward
+model:
+  ik_lean: 2                      # balance parameters: paws shift +-1.5 cm forward/backward, one side +-1 cm lower
+  cog_rand_mm: [4.0, 2.0]         # centre of gravity +-4 mm front-back, +-2 mm sideways, new for each episode
+ppo:
+  num_timesteps: 60000000         # ~10 min on one L40S GPU
+  seed: 1                         # the seed of pretrained/bittle_step

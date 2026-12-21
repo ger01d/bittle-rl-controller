@@ -112,11 +112,12 @@ def test_header_defines(setup, tmp_path):
 
 
 def test_shipped_headers_are_the_pretrained_policy():
-    """Both sketches compile in the pretrained bittle_crawl policy, backward capped at 0.10 m/s."""
+    """Both sketches compile in the pretrained bittle_step policy (R2, L2, lean), backward capped at 0.10 m/s."""
     a = open(os.path.join(DS, "policy_weights.h")).read()
     b = open(os.path.join(DEV, "policy_weights.h")).read()
     assert a == b
-    assert '#define POLICY_NAME "bittle_crawl"' in a and "#define IK_DROP_MAX_CM 2.0f" in a
+    assert '#define POLICY_NAME "bittle_step"' in a and "#define IK_DROP_MAX_CM 1.4f" in a
+    assert "#define IK_LIFT_MAX_CM 1.75f" in a and "#define IK_LEAN 2" in a
     assert _define(os.path.join(DS, "policy_weights.h"), "POLICY_CMD_VX_MAX") == pytest.approx(0.20)
     assert _define(os.path.join(DS, "policy_weights.h"), "POLICY_CMD_VX_BACK_MAX") == pytest.approx(0.10)
 

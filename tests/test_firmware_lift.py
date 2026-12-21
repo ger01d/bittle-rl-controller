@@ -29,7 +29,7 @@ def setup(tmp_path_factory):
     from bittle_rl_controller.train import make_network_factory
 
     run = tmp_path_factory.mktemp("step")
-    cfg = config.build(os.path.join(ROOT, "configs", "bittle_step.yaml"))
+    cfg = config.build(os.path.join(ROOT, "configs", "bittle_step.yaml"), ["model.ik_lean=0"])   # the R2 layer
     env = make_env(cfg)
     nets = make_network_factory(cfg["network"])(env.observation_size, env.action_size)
     norm = running_statistics.init_state({k: specs.Array((n,), np.float32) for k, n in env.observation_size.items()})
@@ -98,8 +98,20 @@ def test_header_takes_the_r2_speeds_from_the_config(setup, tmp_path):
     pack = copy.deepcopy(setup[1])
     export.write_header(pack, str(tmp_path / "h.h"))
     text = (tmp_path / "h.h").read_text()
-    for d in ("POLICY_CMD_VX_MIN_LIFT 0.050", "POLICY_CMD_VX_MAX_LIFT 0.120", "POLICY_LIFT_BACKWARD 0"):
+    for d in ("POLICY_CMD_VX_MIN_LIFT 0.030", "POLICY_CMD_VX_MAX_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
         assert f"#define {d}" in text, d
+
+
+def test_export_caps_the_forward_top_speed(setup, tmp_path):
+    """--cmd-vx-max lowers the pad full stick / firmware clamp; with L2 the top speed follows it."""
+    from bittle_rl_controller import export
+    h = tmp_path / "h.h"
+    export.main(["--run", str(setup[0]), "--header", str(h), "--cmd-vx-max", "0.16"])
+    text = h.read_text()
+    for d in ("POLICY_CMD_VX_MAX 0.160", "POLICY_CMD_VX_MAX_LOW 0.160", "POLICY_CMD_VX_MAX_LIFT 0.080"):
+        assert f"#define {d}" in text, d
+    with pytest.raises(SystemExit):
+        export.main(["--run", str(setup[0]), "--header", str(h), "--cmd-vx-max", "0.25"])
 
 
 def test_header(setup, tmp_path):
@@ -111,3 +123,28 @@ def test_header(setup, tmp_path):
     for d in ("POLICY_OBS_SIZE 41", "IK_DROP_MAX_CM 1.4f", "IK_LIFT_MAX_CM 1.75f", "POLICY_CMD_VX_MAX_LIFT 0.150",
               "POLICY_CMD_VX_BACK_MAX_LIFT 0.080", "POLICY_CMD_VX_MIN_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
         assert f"#define {d}" in text, d
+
+
+def test_firmware_compiles_with_a_lower_swing_floor(tmp_path):
+    """IK_S_MIN (export writes it when model.ik_swing_min != 0.2) compiles into the firmware core."""
+    exe = str(tmp_path / "fw")
+    subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY",
+                    "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-DIK_S_MIN=0.1f", "-o", exe,
+                    os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
+
+
+@pytest.mark.parametrize("lean", [1, 2])
+def test_firmware_compiles_with_lean(tmp_path, lean):
+    """IK_LEAN (export writes it for model.ik_lean > 0) compiles into the firmware core."""
+    exe = str(tmp_path / "fw")
+    subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY",
+                    "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", f"-DIK_LEAN={lean}", "-o", exe,
+                    os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
+
+
+@pytest.mark.parametrize("lean", [0, 1, 2])
+def test_env_sizes_follow_the_lean(lean):
+    from bittle_rl_controller.env import make_env
+    cfg = config.build(os.path.join(ROOT, "configs", "bittle_step.yaml"), [f"model.ik_lean={lean}"])
+    env = make_env(cfg)
+    assert env.action_size == 13 + lean and env.observation_size["state"] == 41 + lean

@@ -81,8 +81,8 @@ def test_servo_joints_are_found_by_name(soft_xml):
 
 
 def test_paw_friction_in_the_contact():
-    """MuJoCo takes the higher value of paw and floor (1.0): look at the contacts, not at the file."""
-    for value, expected in ((0.6, 1.0), (2.0, 2.0)):
+    """MuJoCo takes the higher value of paw and floor (0.58): look at the contacts, not at the file."""
+    for value, expected in ((0.4, 0.58), (2.0, 2.0)):
         m = mujoco.MjModel.from_xml_string(physics.build_model_xml(dict(config.DEFAULTS["model"], paw_friction=value)))
         d = mujoco.MjData(m)
         physics.set_pose(m, d)
@@ -137,3 +137,19 @@ def test_soft_leg_model_swings_like_the_real_one():
             rows.append([1, (t + 0.2) * 1e6, *np.degrees(d.qvel[3:6]), 0, 0, 1])
     r = tap_test.analyse(np.array(rows))[0]
     assert r["axis"] == "roll" and 5.0 < r["hz"] < 7.0 and 0.05 < r["zeta"] < 0.16, r
+
+
+def test_model_masses_grip_and_centre_of_gravity():
+    """bittle.xml: 249 g, grip 0.58 on floor and robot; cog_offset_mm moves the whole robot's centre of gravity as set."""
+    mc = dict(config.DEFAULTS["model"], cog_offset_mm=[2.0, -1.0])
+    m = mujoco.MjModel.from_xml_string(physics.build_model_xml(mc))
+    ref = mujoco.MjModel.from_xml_string(physics.build_model_xml(dict(mc, cog_offset_mm=[0.0, 0.0], body_mass_g=101.0001)))
+    assert abs(m.body_mass[1:].sum() - 0.249) < 1e-9 and abs(m.body("battery").mass[0] - 0.058) < 1e-12
+    assert m.geom("floor").friction[0] == m.geom("body_box").friction[0] == m.geom("paw_LF").friction[0] == 0.58
+    com = []
+    for model in (m, ref):
+        d = mujoco.MjData(model)
+        mujoco.mj_forward(model, d)
+        com.append(d.subtree_com[1].copy())
+    np.testing.assert_allclose((com[0] - com[1])[:2] * 1000, mc["cog_offset_mm"], atol=0.01)
+    assert abs(com[0][2] - com[1][2]) < 1e-6          # height unchanged (reference body 0.1 mg heavier)

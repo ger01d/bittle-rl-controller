@@ -6,19 +6,22 @@
 |---|---|
 | `bittle_rl_controller/env.py` | Brax / MuJoCo-MJX environment: IK gait layer, commands, rewards, observations |
 | `bittle_rl_controller/ik_gait_gen.py` | gait generator: feed-forward gait, foot path, 2-link IK |
-| `bittle_rl_controller/config.py` | all settings with their defaults (= the released baseline) |
+| `bittle_rl_controller/config.py` | all settings with their defaults (robot model = `bittle.xml`) |
 | `bittle_rl_controller/train.py` | PPO training (Brax), checkpoints, early stop |
 | `bittle_rl_controller/symmetry.py` | mirror-symmetry loss |
 | `bittle_rl_controller/evaluate.py` | sim rollout, tracking report, video, viewer |
 | `bittle_rl_controller/export.py` | policy → `policy_weights.h` / `policy.bin` for the firmware |
 | `bittle_rl_controller/firmware_model.py` | Python reference of the firmware math (tests compare it with the C++) |
-| `bittle_rl_controller/model/bittle.xml` | MuJoCo model of Bittle with the measured values |
+| `bittle_rl_controller/model/bittle.xml` | MuJoCo model of Bittle with the values measured on 2026-12-21 (see its comment) |
 | `firmware/bittle_rl_dualshock/` | DualShock firmware (main variant) |
 | `firmware/bittle_rl_dev/` | developer firmware (USB / Bluetooth serial) |
 | `firmware/*/policy_core.h` | policy network, IK layer and observation builder (identical in both sketches) |
-| `pretrained/bittle_crawl/` | the released policy (1.1, with body height): params, config, model snapshot, export |
+| `pretrained/bittle_step/` | the policy in both firmwares (higher steps, body height, lean): params, config, model snapshot, export |
+| `pretrained/bittle_crawl/` | the 1.1 policy (with body height) |
 | `pretrained/bittle_walk/` | the 1.0 policy (normal height only) |
-| `tools/robot.py` | host tool for both firmwares (info, calibration, upload, runs, telemetry) |
+| `tools/robot.py` | host tool for both firmwares (info, calibration, upload, runs, telemetry, servo speed test) |
+| `tools/servo_speed.py` | servo top speed from the step test of `robot.py servospeed` |
+| `tools/fit_model.py`, `tools/fit_sim.cpp`, `tools/fit_worker.py`, `modal_train/fit_modal.py` | fit model values to recordings of Bittle (feed-forward walks, finger taps) |
 | `tools/ckpt_scan.py` | compare checkpoints of runs at fixed commands |
 | `modal_train/` | training on a Modal cloud GPU |
 | `tests/` | `pytest tests` — env, gait, symmetry, export, and the firmware C++ compiled with g++ |
@@ -31,7 +34,9 @@
   * forward 0.03–0.20 m/s;
   * 30 % backward 0.03–0.20 m/s;
   * curvature ±2.5 1/m (radius ≥ 0.4 m), with 25 % straight commands;
-  * with `bittle_crawl.yaml`, a body height 0–2 cm below normal, with its own timer (see below).
+  * with `bittle_crawl.yaml`, a body height 0–2 cm below normal, with its own timer (see below);
+  * with `bittle_step.yaml`, a body height 0–1.4 cm and higher steps 0–1.75 cm, each with its own timer (the
+    lift is 0 while the body is lowered; with lift the forward range narrows to 0.03–0.08 m/s).
 * Rewards, with the weights in `config.py`:
   * **speed tracking** along a heading reference that turns with the commanded yaw rate;
   * **turn-rate tracking**;
@@ -41,9 +46,10 @@
   * a **penalty for joint speeds above 900°/s**;
   * a **fall cost**.
 * Sim-to-real:
-  * a measured servo model (P1S: kp, torque limit, damping, armature, friction);
+  * a measured servo model (`bittle.xml`: top speed from the servo step test, torque limit from the datasheet);
   * 40 ms dead time of the joint targets;
-  * the measured masses and battery position;
+  * the measured masses and the centre of gravity from the kitchen scale (`bittle_step`: varied by ±4 / ±2 mm
+    per episode, `model.cog_rand_mm`; the critic sees the offset);
   * joint-velocity observations from the same actuator model the firmware runs;
   * a mirror-symmetry loss (no preferred side).
 * The critic sees privileged state that the policy does not: body velocity, paw contacts, swing timing.
@@ -82,13 +88,17 @@ Both sketches run the same `policy_core.h`:
 Every constant comes from the exported policy header. `X` runs the policy on golden vectors
 from the sim and prints `SELFTEST ... PASS`.
 
-The input size is fixed when the firmware is compiled. The shipped firmware takes policies **with**
-body height. For a policy without it (`bittle_walk`), export its header into the sketch and flash once:
+The input size is fixed when the firmware is compiled. The shipped firmware takes policies like
+`bittle_step` (43 inputs: body height, higher steps, two lean values). For another layout (`bittle_crawl`,
+`bittle_walk`), export its header into the sketch and flash once:
 
 ```bash
-python -m bittle_rl_controller.export --run pretrained/bittle_walk --cmd-vx-back-max 0.10 \
+python -m bittle_rl_controller.export --run pretrained/bittle_crawl --cmd-vx-back-max 0.10 \
     --header firmware/bittle_rl_dualshock/policy_weights.h      # or firmware/bittle_rl_dev/policy_weights.h
 ```
+
+`bittle_step`'s `policy.bin` (70.9 kB) is larger than the developer firmware's upload store (69.6 kB): it works
+compiled in, not uploaded.
 
 The DualShock firmware takes only the compiled-in policy. The Bluetooth gamepad stack needs the
 RAM that the upload buffer would use.
@@ -125,8 +135,18 @@ RAM that the upload buffer would use.
 | `K` | save the calibration offsets (NVS, kept across firmware changes) |
 | `I` | IMU calibration (ICM42670): robot flat and still |
 | `G [s] ...` | developer firmware: walk with the policy for `s` seconds (see `tools/robot.py run`) |
+| `F [dof]` | developer firmware: read the servo positions (one servo at a time, its signal line is released for at most 15 ms) |
+| `W <dof> <from> <to> <ms>` | developer firmware: servo speed test, robot held in the air: one step within ±30°, one position reading after `ms` (use `tools/robot.py servospeed`) |
 
 **The firmware never switches the servos off.** A stop ramps to the calibration pose and holds it.
+The position read-back (`F`, `W`) releases one signal line for at most 15 ms and always reconnects it.
+
+Servo speed test (all 8 joints took ~5 minutes; hold Bittle in the air, the legs must swing ±30° freely):
+
+```bash
+python tools/robot.py --bt servospeed --dof 15 11 --out runs/servo_speed/back_left.csv
+python tools/servo_speed.py runs/servo_speed/back_left.csv     # top speed (slope), dead time, braking distance
+```
 Switch the robot off to relax the joints.
 
 Battery protection:
@@ -151,4 +171,19 @@ The tests compare these three:
 * `test_firmware.py` and `test_firmware_drop.py` compile `policy_core.h` with g++ and replay an env
   rollout through it, without and with body height.
 * `test_baseline_trace.py` checks that the env still reproduces the environment `bittle_walk` was
-  trained in.
+  trained in; `test_model.py` that each config rebuilds the model of its pretrained run.
+
+## Robot model
+
+`model/bittle.xml` holds the model of `bittle_step`, measured on Bittle on 2026-12-21:
+
+| Value | How |
+|---|---|
+| total 249 g, battery 58 g | kitchen scale |
+| centre of gravity | kitchen scale, robot standing in the walking stance, scaled to 249 g: front / rear paws 133 / 116 g, right / left 130 / 119 g = 3.9 mm in front of the geometric centre and 1.3 mm to the right; battery turned by 180° (connector to the front) and locked in the first position counted from the back of the belly slot; the model places the battery body so that the whole robot matches |
+| servo top speed 1000°/s (1320°/s measured without load), slowing down over the last 26° | `robot.py servospeed` on all 8 joints, Bittle in the air |
+| servo torque limit 0.3 N m | P1S datasheet |
+| grip 0.58 | the paws start to slide on wood at 30° |
+| rigid legs | the simplest model that matches the recorded walks (soft legs: `model.leg_flex_*`) |
+
+`configs/bittle_walk.yaml` (and the configs built on it) sets the model of versions 1.0 / 1.1 again.

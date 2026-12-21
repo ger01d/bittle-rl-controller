@@ -32,9 +32,12 @@ MIRROR_PAIRS = [("left_upper_arm", "right_upper_arm"), ("lowleg1", "lowleg2"),
                 ("left_upper_leg", "right_upper_leg"), ("lowleg3", "lowleg4")]
 
 
+SERVO_G = 14.0                                   # one P1S servo [g] (4 shoulder servos sit in the main body)
+LEGS_G = 4 * (5.0 + 17.5)                        # the four legs [g] as in bittle.xml
 # Values written in model/bittle.xml (= config.DEFAULTS["model"])
-_MODEL_DEFAULTS = {"kp": 5.0, "forcerange": 0.3, "damping": 0.0186, "armature": 0.00025, "frictionloss": 0.02,
-                   "battery_pos": [-0.013, 0.0, -0.015], "paw_friction": 0.6}
+_MODEL_DEFAULTS = {"kp": 0.661, "forcerange": 0.3, "damping": 0.01719, "armature": 0.00005, "frictionloss": 0.02,
+                   "battery_pos": [0.0056, -0.0056, -0.015], "paw_friction": 0.58, "floor_friction": 0.58,
+                   "body_mass_g": 101.0, "battery_mass_g": 58.0, "cog_offset_mm": [0.0, 0.0]}
 
 
 def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
@@ -44,6 +47,11 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     (damping / armature / frictionloss), the position-actuator default (kp / forcerange), the paw
     friction and the battery body position are rewritten; every pattern must match exactly once.
     leg_flex_stiffness / leg_play_deg > 0 add the passive sideways hinges of the soft upper legs.
+    floor_friction is written to the floor and to every robot geom except the paws (MuJoCo takes the
+    higher value of two touching geoms). body_mass_g sets the main body's box (body_mass_g - 4 shoulder servos),
+    battery_mass_g the battery; cog_offset_mm [front-back, sideways (+ = left)] moves the battery so that the
+    whole robot's centre of gravity moves by that much. No explicit inertial: brax merges the battery body into
+    the main body (brax.io.mjcf._fuse_bodies), and an explicit inertial would make MuJoCo drop its mass.
     """
     import re
     with open(xml_path) as f:
@@ -65,17 +73,32 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
         f'<joint damping="{g(mc["damping"])}" armature="{g(mc["armature"])}" frictionloss="{g(mc["frictionloss"])}"')
     sub(r'<position kp="[^"]*" forcerange="[^"]*"/>',
         f'<position kp="{g(mc["kp"])}" forcerange="{g(-mc["forcerange"])} {g(mc["forcerange"])}"/>')
-    sub(r'mass="0.0005" material="black" friction="0.6 ', f'mass="0.0005" material="black" friction="{g(mc["paw_friction"])} ')
-    x, y, z = (g(v) for v in mc["battery_pos"])
+    sub(r'mass="0.0005" material="black" friction="[^" ]* ', f'mass="0.0005" material="black" friction="{g(mc["paw_friction"])} ')
+    fl = f'friction="{g(mc["floor_friction"])} 0.005 0.0001"'      # MuJoCo's default torsional / rolling values
+    sub(r'<geom contype="2" conaffinity="1" friction="[^"]*" ', f'<geom contype="2" conaffinity="1" {fl} ')
+    sub(r'<geom name="floor" friction="[^"]*" ', f'<geom name="floor" {fl} ')
+    sub(r'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="[^"]*"',
+        f'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="{g(mc["battery_mass_g"] * 0.001)}"')
+    box_g = float(mc["body_mass_g"]) - 4 * SERVO_G
+    if box_g <= 0 or len(mc["cog_offset_mm"]) != 2:
+        raise ValueError("body_mass_g must be more than the 4 shoulder servos and cog_offset_mm two values")
+    sub(r'name="body_box" type="box" size="0.0525 0.04 0.01" mass="[^"]*"',
+        f'name="body_box" type="box" size="0.0525 0.04 0.01" mass="{g(box_g * 0.001)}"')
+    total_g = float(mc["body_mass_g"]) + float(mc["battery_mass_g"]) + LEGS_G
+    bpos = np.array(mc["battery_pos"], float)
+    bpos[:2] += np.array(mc["cog_offset_mm"], float) * 0.001 * total_g / float(mc["battery_mass_g"])
+    x, y, z = (g(v) for v in bpos)
     sub(r'<body name="battery" pos="[^"]*">', f'<body name="battery" pos="{x} {y} {z}">')
     for leg, servo in zip(LEGS, JOINT_NAMES[::2]):
-        if flex:
-            servo_joint = f'<joint class="servo_upper_joint" name="{servo}"/>'
+        servo_joint = f'<joint class="servo_upper_joint" name="{servo}"/>'
+        if flex:      # sideways hinge before the servo (fixed to the body)
             sub(re.escape(servo_joint), flex.replace("LEG", leg) + servo_joint)
     for leg, servo in zip(LEGS, JOINT_NAMES[1::2]):
         if knee:
             servo_joint = f'<joint class="servo_lower_joint" name="{servo}"/>'
             sub(re.escape(servo_joint), servo_joint + knee.replace("LEG", leg))
+    if "<inertial" in text:
+        raise ValueError("bittle.xml must not hold an explicit inertial (brax would drop the battery's mass)")
     return text
 
 

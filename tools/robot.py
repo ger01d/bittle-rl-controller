@@ -354,6 +354,66 @@ def cmd_jointtest(robot, args):
     print("Done -- robot holds the zero pose.")
 
 
+SPEED_WAITS = (0, 10, 20, 30, 40, 50, 60, 70, 85, 100, 115, 130, 150, 200)      # [ms]
+SPEED_COLS = ("dof", "from_deg", "to_deg", "wait_ms", "waited_us", "measured_deg", "pulse_us", "battery_v")
+
+
+def battery_volts(robot):
+    robot.send("?\n")
+    volts = None
+    for line in robot.lines_for(1.0):
+        m = re.match(r"BATT ([\d.]+) V", line)
+        volts = float(m.group(1)) if m else volts
+    return volts
+
+
+def cmd_servospeed(robot, args):
+    """Servo speed, robot HELD IN THE AIR (developer firmware, 'W'): one joint makes a full-speed step, one position
+    reading after a wait, slow way back. Many waits give the curve. Stops at the first reading that is missing or
+    implausible; the servos always stay powered."""
+    lo, hi = args.angles
+    if not (max(abs(lo), abs(hi)) <= 30 and lo < hi and all(8 <= d <= 15 for d in args.dof) and all(0 <= w <= 300 for w in args.wait)):
+        raise SystemExit("angles within +-30 deg (low first), DOF 8..15, waits 0..300 ms")
+    volts = battery_volts(robot)
+    if volts is None or volts < 7.0:
+        raise SystemExit(f"battery reads {volts} V -- switch it on / charge it first (nothing was moved)")
+    robot.send("c\n")
+    robot.wait_for("Calibration pose", 4.0)
+    time.sleep(0.5)
+    rows, problem = [], None
+    try:
+        for dof in args.dof:
+            print(f"DOF {dof} ({JOINT_NAMES[dof]}), battery {volts:.2f} V", flush=True)
+            for rep in range(args.repeat):
+                for wait in args.wait:
+                    for a, b in ((lo, hi), (hi, lo))[:1 if args.one_way else 2]:
+                        robot.send(f"W {dof} {a:g} {b:g} {wait}\n")
+                        line = robot.wait_for("W ", 6.0)
+                        f = line.split()
+                        if f[1] == "ERR" or len(f) != 9:
+                            problem = line
+                        else:
+                            meas = float(f[6])
+                            rows.append([dof, a, b, wait, int(f[5]), meas, int(f[7]), volts])
+                            print(f"  {a:+.0f} -> {b:+.0f} deg, after {int(f[5]) / 1000:5.1f} ms: {meas:+6.1f}", flush=True)
+                            if not lo - 15 <= meas <= hi + 15:           # also true for nan
+                                problem = f"no plausible reading: {line}"
+                        if problem:
+                            return
+            volts = battery_volts(robot) or volts
+    except TimeoutError as e:
+        problem = str(e)
+    finally:
+        if rows:
+            os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+            with open(args.out, "w", newline="") as fh:
+                csv.writer(fh).writerows([SPEED_COLS, *rows])
+            print(f"{len(rows)} readings -> {args.out}")
+        if problem:
+            raise SystemExit(f"!! STOPPED: {problem}")
+    print(f"Done, battery {volts:.2f} V -- robot holds the zero pose.")
+
+
 def cmd_pad(robot, args):
     """DualShock firmware: show the gamepad state and the mapped command live (servos don't move)."""
     t0 = time.time()
@@ -524,6 +584,13 @@ def main():
     jt.add_argument("--speed", type=float, default=20.0, help="deg/s")
     jt.add_argument("--pause", type=float, default=1.0, help="seconds to rest at the ends")
     jt.add_argument("--read", action="store_true", help="read the servo position every 5 deg (safe read-back)")
+    ss = sub.add_parser("servospeed", help="robot held in the air: one joint at a time, full-speed steps")
+    ss.add_argument("--dof", type=int, nargs="+", required=True, help="joints (8..15)")
+    ss.add_argument("--angles", type=float, nargs=2, default=[-30.0, 30.0], metavar=("LOW", "HIGH"), help="step between these [deg]")
+    ss.add_argument("--wait", type=int, nargs="+", default=list(SPEED_WAITS), help="reading after this many ms")
+    ss.add_argument("--repeat", type=int, default=3)
+    ss.add_argument("--one-way", action="store_true", help="only LOW -> HIGH")
+    ss.add_argument("--out", required=True, help="CSV path")
     ic = sub.add_parser("imucal")
     ic.add_argument("--timeout", type=float, default=30.0, help="seconds to wait for the filter to settle")
     pd = sub.add_parser("pad")
@@ -565,7 +632,7 @@ def main():
     try:
         {"info": cmd_info, "upload": cmd_upload, "imu": cmd_imu, "run": cmd_run,
          "calib": cmd_calib, "jointtest": cmd_jointtest, "imucal": cmd_imucal,
-         "pad": cmd_pad, "drive": cmd_drive}[args.cmd](robot, args)
+         "servospeed": cmd_servospeed, "pad": cmd_pad, "drive": cmd_drive}[args.cmd](robot, args)
     finally:
         robot.close()
 

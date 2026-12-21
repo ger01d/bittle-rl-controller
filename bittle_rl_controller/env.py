@@ -166,11 +166,13 @@ class BittleEnv(Env):
                  cmd_vx_back_range=(-0.20, -0.03), cmd_p_back: float = 0.3, cmd_curv_back: bool = True,
                  act_delay_steps: int = 2, joint_vel_obs: str = "firmware",
                  default_pose_deg=None, joint_range_deg=None, ik_param_rate_s: float = 0.3,
-                 ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3,
+                 ik_phase_shift: float = 0.1, ik_phase_shift_rate_s: float = 0.3, ik_swing_min: float = 0.2,
+                 ik_lean: int = 0,
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
                  cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0), cmd_lift_vx_range=(),
-                 cmd_lift_backward: bool = True, servo_error_deg: float = 0.0, cog_rand_mm=(0.0, 0.0), **reward):
+                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, servo_error_deg: float = 0.0,
+                 cog_rand_mm=(0.0, 0.0), **reward):
         """cmd_schedule: [(t_s, vx[, curvature[, drop_cm[, lift_cm]]]), ...] piecewise-constant command
         over episode time instead of random sampling (evaluation, video, export).
         Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
@@ -234,6 +236,9 @@ class BittleEnv(Env):
         # the lift rules for random commands (schedules set speed and lift directly)
         self._lift_vx_on = self._lift_vx is not None and self._sched_t is None
         self._lift_back_off = not bool(cmd_lift_backward) and self._sched_t is None
+        self._lift_slow_power = float(cmd_lift_slow_power) if self._sched_t is None else 1.0   # random commands only
+        if self._lift_slow_power < 1.0:
+            raise ValueError("command.lift_slow_power must be >= 1")
         if xml_path is None:
             xml_path = MODEL_XML
         self.sys = mjcf.load(xml_path)
@@ -276,6 +281,10 @@ class BittleEnv(Env):
         self._ik_rate_s = float(ik_param_rate_s)
         self._ik_dphi = float(ik_phase_shift)
         self._ik_dphi_rate_s = float(ik_phase_shift_rate_s)
+        self._ik_s_min = float(ik_swing_min)
+        self._ik_npar = ik_gait_gen.n_params(int(ik_lean))     # 9 gait parameters (+ lean_fwd, + lean_side)
+        if not 0.05 <= self._ik_s_min <= ik_gait_gen.S_FF:
+            raise ValueError("model.ik_swing_min must be within 0.05 .. 0.25")
         if self._ik_dphi <= 0:
             raise ValueError("ik_phase_shift must be > 0 (obs / firmware layout)")
         cx, ch = ik_gait_gen.stance_centres(pose_deg)
@@ -300,12 +309,12 @@ class BittleEnv(Env):
     # ------------------------------------------------------------------ sizes
     @property
     def observation_size(self) -> Dict[str, int]:
-        n_pol = 22 + ik_gait_gen.N_PARAMS + 2 + 4 + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41
+        n_pol = 22 + self._ik_npar + 2 + 4 + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41 (+ lean)
         return {"state": n_pol, "privileged_state": n_pol + 43 + 2 * int(self._cog_on)}   # 82 (+ 2: centre of gravity)
 
     @property
     def action_size(self) -> int:
-        return ik_gait_gen.N_PARAMS + 4                                    # 13
+        return self._ik_npar + 4                                           # 13 (+ lean)
 
     @property
     def backend(self) -> str:
@@ -450,7 +459,7 @@ class BittleEnv(Env):
         speed range (firmware stick mapping); otherwise unchanged."""
         if not self._lift_vx_on:
             return cmd
-        return ik_gait_gen.lift_speed(cmd, lift, self._lift_max, self._cmd_vx_range, self._lift_vx)
+        return ik_gait_gen.lift_speed(cmd, lift, self._lift_max, self._cmd_vx_range, self._lift_vx, self._lift_slow_power)
 
     # ------------------------------------------------------------------ reset / step
     def reset(self, rng: jp.ndarray) -> State:
@@ -479,7 +488,7 @@ class BittleEnv(Env):
         sim_state = pipeline.init(self.sys, q, qd)
 
         init_joint_angs_norm = (init_joint_angles - self._default_angles) / self._joint_range
-        ik_info = {"ik_params": ik_gait_gen.initial_params(), "ik_phase": jp.array(0.0),
+        ik_info = {"ik_params": ik_gait_gen.initial_params(self._ik_npar), "ik_phase": jp.array(0.0),
                    "ik_dphi": jp.zeros(4), "ik_dir": jp.array(1.0)}
         cmd_obs = self._lift_cmd(cmd, lift_info.get("lift"))
         obs = self._get_obs(sim_state, init_joint_angs_norm, self._ik_last(ik_info),
@@ -578,11 +587,11 @@ class BittleEnv(Env):
         target_vx = cmd_cur[0]
 
         # IK gait: action -> gait parameters (rate-limited) -> phase -> foot path -> 2-link IK
-        npar = ik_gait_gen.N_PARAMS
-        params_prev = jp.where(first_step, ik_gait_gen.initial_params(), state.info["ik_params"])
+        npar = self._ik_npar
+        params_prev = jp.where(first_step, ik_gait_gen.initial_params(npar), state.info["ik_params"])
         phase_prev = jp.where(first_step, 0.0, state.info["ik_phase"])
         dir_prev = jp.where(first_step, 1.0, state.info["ik_dir"])
-        target = ik_gait_gen.params_ff_residual(target_vx, cmd_cur[1], action[:npar], drop_cur)
+        target = ik_gait_gen.params_ff_residual(target_vx, cmd_cur[1], action[:npar], drop_cur, self._ik_s_min)
         params = ik_gait_gen.rate_limit(params_prev, target, self.dt, self._ik_rate_s)
         phase = jp.mod(phase_prev + self.dt / params[6], 1.0)
         direction = ik_gait_gen.direction_step(dir_prev, params, self.dt)   # footfall order
@@ -830,11 +839,13 @@ def make_env(cfg, xml_path=None, **overrides):
               act_delay_steps=int(mdl["act_delay_steps"]), joint_vel_obs=mdl["joint_vel_obs"],
               default_pose_deg=pose, joint_range_deg=rng, ik_param_rate_s=mdl["ik_param_rate_s"],
               ik_phase_shift=float(mdl["ik_phase_shift"]), ik_phase_shift_rate_s=float(mdl["ik_phase_shift_rate_s"]),
+              ik_swing_min=float(mdl.get("ik_swing_min", 0.2)), ik_lean=int(mdl.get("ik_lean", 0)),
               cmd_drop_max_cm=c.get("drop_max_cm", 0.0), cmd_p_drop_zero=c.get("p_drop_zero", 0.35),
               cmd_p_drop_full=c.get("p_drop_full", 0.2), cmd_drop_resample_s=c.get("drop_resample_s", (1.0, 4.0)),
               cmd_lift_max_cm=c.get("lift_max_cm", 0.0), cmd_p_lift_zero=c.get("p_lift_zero", 0.45),
               cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
               cmd_lift_vx_range=tuple(c.get("lift_vx_range") or ()), cmd_lift_backward=c.get("lift_backward", True),
+              cmd_lift_slow_power=c.get("lift_slow_power", 1.0),
               servo_error_deg=mdl.get("servo_error_deg", 0.0), cog_rand_mm=mdl.get("cog_rand_mm", (0.0, 0.0)))
     kw.update(overrides)
     return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])

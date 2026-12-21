@@ -1,4 +1,6 @@
 """Physics invariants of bittle_rl_controller/model/bittle.xml (plain MuJoCo, no JAX)."""
+import os
+
 import mujoco
 import numpy as np
 import pytest
@@ -6,15 +8,17 @@ import pytest
 from bittle_rl_controller import physics
 from bittle_rl_controller.config import DEFAULTS
 
-# Weighed by the user (grams)
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+# Weighed by the user (grams), 2026-12-20: Bittle 249 g, battery 58 g, servos 14 g each
 SERVO = 14.0
 EXPECTED_BODY_MASS = {
-    "body": 41.0 + 14.0 + 4 * SERVO,       # plastic + ESP32 board + 4 shoulder servos
-    "battery": 68.0,
+    "body": 45.0 + 4 * SERVO,              # plastic + ESP32 board + 4 shoulder servos
+    "battery": 58.0,
     "left_upper_arm": 5.0, "right_upper_arm": 5.0, "left_upper_leg": 5.0, "right_upper_leg": 5.0,
     "lowleg1": 17.5, "lowleg2": 17.5, "lowleg3": 17.5, "lowleg4": 17.5,  # knee servo + shin + paw
 }
-EXPECTED_TOTAL = 269.0
+EXPECTED_TOTAL = 249.0
 
 
 @pytest.fixture(scope="module")
@@ -108,6 +112,18 @@ def test_config_model_section_rewrites_the_mjcf():
         assert physics.build_model_xml(DEFAULTS["model"]) == f.read()
     text = physics.build_model_xml(dict(DEFAULTS["model"], kp=8.0, battery_pos=[0.0, 0.0, -0.015]))
     assert 'kp="8.0"' in text and '<body name="battery" pos="0.0 0.0 -0.015">' in text
+
+
+@pytest.mark.parametrize("cfg, run", [("bittle_walk", "bittle_walk"), ("bittle_crawl", "bittle_crawl"),
+                                      ("bittle_step", "bittle_step")])
+def test_configs_rebuild_the_model_of_the_pretrained_run(cfg, run):
+    """bittle_walk.yaml pins the robot model of 1.0 / 1.1; bittle.xml is the one of bittle_step (2026-12-21)."""
+    from bittle_rl_controller import config
+    a = mujoco.MjModel.from_xml_string(physics.build_model_xml(config.build(os.path.join(ROOT, "configs", cfg + ".yaml"))["model"]))
+    b = mujoco.MjModel.from_xml_path(os.path.join(ROOT, "pretrained", run, "snapshot", "bittle.xml"))
+    for f in ("body_mass", "body_ipos", "body_iquat", "body_inertia", "dof_damping", "dof_armature", "dof_frictionloss",
+              "actuator_gainprm", "actuator_biasprm", "actuator_forcerange", "geom_friction"):
+        np.testing.assert_allclose(getattr(a, f), getattr(b, f), rtol=0, atol=1e-7, err_msg=f)
 
 
 def test_servo_step_response_is_plausible():

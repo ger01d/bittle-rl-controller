@@ -48,6 +48,26 @@ PARAM_HI = np.array([L_MAX] * 4 + [H_MAX_FRONT, H_MAX_REAR, T_MAX, S_MAX, LAM_MA
 # policy corrections (action +-1) around the feed-forward: L, H, s, lam additive; T relative (+-30 %)
 RESIDUAL = np.array([2.0, 2.0, 2.0, 2.0, 0.75, 1.25, 0.3, 0.25, 0.25], np.float32)
 PATTERN_RATE_S = 1.0                    # rate limit of s and lam (full range in 1 s)
+# Optional balance parameters after the 9 above (model.ik_lean: 0 none, 1 lean_fwd, 2 + lean_side), feed-forward 0:
+#   lean_fwd  [cm]  all stance centres x - lean_fwd (+ = body forward over the paws)
+#   lean_side [cm]  stance heights: left legs - lean_side, right legs + lean_side (+ = body lower on the left)
+LEAN_FWD_MAX, LEAN_SIDE_MAX = 1.5, 1.0
+LEAN_LO = np.array([-LEAN_FWD_MAX, -LEAN_SIDE_MAX], np.float32)
+LEAN_HI = -LEAN_LO
+LEAN_SIDE_SIGN = np.array([1.0, -1.0, 1.0, -1.0], np.float32)     # LF RF LB RB: left legs lower for + lean_side
+
+
+def n_params(lean=0):
+    """Number of gait parameters (= policy outputs before the 4 phase shifts) for model.ik_lean."""
+    if lean not in (0, 1, 2):
+        raise ValueError("model.ik_lean must be 0, 1 or 2")
+    return N_PARAMS + int(lean)
+
+
+def _bounds(n):
+    lo = np.concatenate([PARAM_LO, LEAN_LO])[:n]
+    hi = np.concatenate([PARAM_HI, LEAN_HI])[:n]
+    return jp.asarray(lo), jp.asarray(hi)
 
 # Feed-forward (the original gait scaled to the command). Fitted in the sim:
 #   speed      v ~= K_SPEED * L / T at s = 0.25 (L cm, T s)
@@ -165,18 +185,21 @@ def lift_step(prev, target, lift_max, drop, dt):
     return prev + jp.clip(jp.where(drop > 0.0, 0.0, target) - prev, -step, step)
 
 
-def lift_speed(cmd, lift, lift_max, vx_range, lift_vx_range):
+def lift_speed(cmd, lift, lift_max, vx_range, lift_vx_range, slow_power=1.0):
     """Command [vx, omega] with the forward speed range narrowed by the lift, as the firmware does with
     the stick (vxFwdMin / vxFwdMax): vx in vx_range = (lo, hi) is mapped linearly into
     (vmin, vmax), which go from vx_range at lift 0 to lift_vx_range at lift_max. The curvature
-    stays (omega scales with vx). Backward commands are not changed."""
+    stays (omega scales with vx). Backward commands are not changed.
+    slow_power > 1 (training only): the position u in the range becomes u ** (1 + (slow_power - 1) * lift
+    fraction), so random commands with higher steps are drawn more often at the slow end."""
     lo, hi = vx_range
     llo, lhi = lift_vx_range
     f = jp.clip(lift / lift_max, 0.0, 1.0)
     vmin, vmax = lo + (llo - lo) * f, hi + (lhi - hi) * f
     vx = cmd[0]
     fwd = vx > 0.0
-    vx_new = jp.where(fwd, vmin + (vx - lo) / (hi - lo) * (vmax - vmin), vx)
+    u = jp.clip((vx - lo) / (hi - lo), 0.0, 1.0) ** (1.0 + (slow_power - 1.0) * f)
+    vx_new = jp.where(fwd, vmin + u * (vmax - vmin), vx)
     omega = jp.where(fwd, cmd[1] * vx_new / jp.where(fwd, vx, 1.0), cmd[1])
     return jp.stack([vx_new, omega])
 
@@ -191,7 +214,11 @@ def swing_heights(params, lift=None):
 
 
 def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None):
-    """Global phase (cycles), the 9 gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order."""
+    """Global phase (cycles), the 9 (+ lean) gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order."""
+    if params.shape[0] > N_PARAMS:          # lean forward / backward: the body moves over the paws
+        centre_x = centre_x - params[N_PARAMS]
+    if params.shape[0] > N_PARAMS + 1:      # lean sideways: lower on one side
+        centre_h = centre_h - params[N_PARAMS + 1] * jp.asarray(LEAN_SIDE_SIGN)
     p = phase + jp.asarray(offsets)
     lon, ver = gait_path(p, params[7])
     L = params[0:4]
@@ -209,31 +236,33 @@ def k_speed(s):
 
 
 def params_from_action(a):
-    """Absolute mapping of an action in [-1, 1]^9 to the parameter ranges."""
-    lo, hi = jp.asarray(PARAM_LO), jp.asarray(PARAM_HI)
+    """Absolute mapping of an action in [-1, 1]^n to the parameter ranges."""
+    lo, hi = _bounds(a.shape[-1])
     return lo + (jp.clip(a, -1.0, 1.0) + 1.0) * 0.5 * (hi - lo)
 
 
 def params_to_norm(params):
     """Gait parameters -> [-1, 1] (inverse of params_from_action), for the observation."""
-    lo, hi = jp.asarray(PARAM_LO), jp.asarray(PARAM_HI)
+    lo, hi = _bounds(params.shape[-1])
     return 2.0 * (params - lo) / (hi - lo) - 1.0
 
 
 def rate_limit(params_prev, target, dt, full_range_s):
     """Move each parameter toward its target: L, H, T through their range in full_range_s,
-    s and lam in PATTERN_RATE_S."""
-    rate = jp.asarray([full_range_s] * 7 + [PATTERN_RATE_S] * 2, dtype=jp.float32)
-    step = (jp.asarray(PARAM_HI) - jp.asarray(PARAM_LO)) * dt / rate
+    s and lam in PATTERN_RATE_S, the lean parameters as L, H, T."""
+    n = params_prev.shape[-1]
+    rate = jp.asarray(([full_range_s] * 7 + [PATTERN_RATE_S] * 2 + [full_range_s] * 2)[:n], dtype=jp.float32)
+    lo, hi = _bounds(n)
+    step = (hi - lo) * dt / rate
     return params_prev + jp.clip(target - params_prev, -step, step)
 
 
-def initial_params():
-    """Standing still: L = 0, H = 0, T = T_INIT, the original s and lam."""
-    return jp.array([0.0] * 6 + [T_INIT, S_FF, LAM_FF], dtype=jp.float32)
+def initial_params(n=N_PARAMS):
+    """Standing still: L = 0, H = 0, T = T_INIT, the original s and lam, no lean."""
+    return jp.array(([0.0] * 6 + [T_INIT, S_FF, LAM_FF] + [0.0, 0.0])[:n], dtype=jp.float32)
 
 
-def feedforward_params(v_cmd, yaw_cmd, drop=None):
+def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
     """Commanded speed [m/s] and yaw rate [rad/s] -> the original gait as 9 parameters.
     Curvature kappa = yaw / v (+ = left); the inner side steps r times as far as the outer. The
     cycle stays FF_T unless the outer step would exceed FF_L_OUT_MAX, then it gets shorter
@@ -251,17 +280,20 @@ def feedforward_params(v_cmd, yaw_cmd, drop=None):
     L = sgn * jp.stack([left, right, left, right])
     h_rear = jp.asarray(FF_H[1]) if drop is None else FF_H[1] - DROP_H_REAR * drop
     rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(LAM_FF)])
-    return jp.concatenate([L, rest]).astype(jp.float32)
+    return jp.concatenate([L, rest, jp.zeros(n - N_PARAMS)]).astype(jp.float32)
 
 
-def params_ff_residual(v_cmd, yaw_cmd, a, drop=None):
-    """Feed-forward + policy correction a in [-1, 1]^9: L, H, s, lam additive (* RESIDUAL),
-    T relative (T_ff * (1 + 0.3 a)), clipped to PARAM_LO .. PARAM_HI."""
-    ff = feedforward_params(v_cmd, yaw_cmd, drop)
+def params_ff_residual(v_cmd, yaw_cmd, a, drop=None, s_min=S_MIN):
+    """Feed-forward + policy correction a in [-1, 1]^n: L, H, s, lam, lean additive (* RESIDUAL, lean * its max),
+    T relative (T_ff * (1 + 0.3 a)), clipped to PARAM_LO .. PARAM_HI. s_min: lowest swing fraction
+    (model.ik_swing_min; only this clip changes, not the observation scale or the rate limit)."""
+    n = a.shape[-1]
+    ff = feedforward_params(v_cmd, yaw_cmd, drop, n)
     a = jp.clip(a, -1.0, 1.0)
-    p = ff + a * jp.asarray(RESIDUAL)
+    p = ff + a * jp.asarray(np.concatenate([RESIDUAL, LEAN_HI])[:n])
     p = p.at[6].set(ff[6] * (1.0 + a[6] * RESIDUAL[6]))
-    return jp.clip(p, jp.asarray(PARAM_LO), jp.asarray(PARAM_HI))
+    lo, hi = _bounds(n)
+    return jp.clip(p, lo.at[7].set(s_min), hi)
 
 
 def phase_shift_step(prev, a, max_shift, dt, full_range_s):

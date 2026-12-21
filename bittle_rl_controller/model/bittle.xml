@@ -1,18 +1,31 @@
 <mujoco model="bittle">
-  <!-- Primitive Bittle model (boxes and capsules) with the measured robot values.
+  <!-- Primitive Bittle model (boxes and capsules) with the values measured on the robot (2026-12-21).
 
-       Masses (weighed): total 269 g = body 111 g (41 g plastic + 14 g ESP32 board + 4 x 14 g
-       P1S shoulder servos) + battery 68 g + 4 legs (upper 5 g, lower 17.5 g = 14 g knee servo
-       + 3 g shin + 0.5 g paw). Servos are mass-only blocks (no collision) at their joints.
-       Battery at the front of the belly slot (connector to the rear): x = -13 mm in this frame
-       (centre of mass fitted from lift tests).
-       Servo (P1S datasheet + step / chirp fits): kp 5 N m/rad, torque limit 0.3 N m, joint
-       damping 0.0186 N m s/rad, armature 2.5e-4 kg m^2, friction 0.02 N m. These values are
-       rewritten from the config `model` section (physics.build_model_xml); the env adds a
-       40 ms dead time (model.act_delay_steps).
+       Masses (kitchen scale): total 249 g = main body 101 g (plastic, ESP32 board, 4 x 14 g P1S
+       shoulder servos) + battery 58 g + 4 legs (upper 5 g, lower 17.5 g = 14 g knee servo + 3 g shin
+       + 0.5 g paw). Servos are mass-only blocks (no collision) at their joints.
+       Centre of gravity (kitchen scale, robot standing in the walking stance, battery turned with the
+       connector to the front, by 180° from Petoi's assembly, and locked in the first position counted
+       from the back of the belly slot): front paws
+       133 g, rear 116 g, right 130 g, left 119 g (scaled to 249 g) = 3.9 mm in front of the geometric
+       one and 1.3 mm to the right. The battery body is placed so that the whole robot matches this
+       (x = +5.6 mm, y = -5.6 mm); it stands in for every mass the drawing doesn't place exactly.
+       No body has an explicit inertial: brax merges the battery body into the main body
+       (mjcf._fuse_bodies), and with an explicit inertial MuJoCo would then ignore the battery's mass.
+       Servo (tools/robot.py servospeed + tools/servo_speed.py on all 8 joints, in the air): top
+       speed ~1320 deg/s without load, set to 1000 deg/s; it slows down over the last ~26 deg before
+       the target. MuJoCo position servo: torque limit 0.3 N m (P1S datasheet), kp = 0.3 N m / 26 deg
+       = 0.661 N m/rad, damping = 0.3 N m / 1000 deg/s = 0.01719 N m s/rad, armature 5e-5 kg m^2,
+       friction 0.02 N m. These values are rewritten from the config `model` section
+       (physics.build_model_xml); the env adds a 40 ms dead time (model.act_delay_steps).
+       Legs are rigid (no passive joints).
        Contacts: the robot collides with the floor only (robot geoms contype=2/conaffinity=1,
-       floor contype=1/conaffinity=2), margin 0, paw friction 0.6.
+       floor contype=1/conaffinity=2), margin 0. Grip 0.58 for floor, paws and every robot geom
+       (Bittle's paws start to slide on wood at 30 deg; MuJoCo uses the higher value of two geoms).
        Timestep 4 ms x 5 substeps = 50 Hz control.
+       The released versions 1.0 / 1.1 (bittle_walk, bittle_crawl) were trained with the earlier values
+       (servo kp 5, damping 0.0186, armature 2.5e-4, body 111 g, battery 68 g, grip 0.6 / 1.0, centre of
+       gravity from the geoms); configs/bittle_walk.yaml sets them again.
   -->
   <compiler autolimits="true"/>
   <option timestep="0.004" iterations="4" ls_iterations="8"/>
@@ -32,9 +45,9 @@
   </asset>
 
   <default>
-    <joint damping="0.0186" armature="0.00025" frictionloss="0.02" stiffness="0.0"/>
-    <position kp="5.0" forcerange="-0.3 0.3"/>
-    <geom contype="2" conaffinity="1" solimp="0.9 0.95 0.01" solref="0.005 1" margin="0" />
+    <joint damping="0.01719" armature="5e-05" frictionloss="0.02" stiffness="0.0"/>
+    <position kp="0.661" forcerange="-0.3 0.3"/>
+    <geom contype="2" conaffinity="1" friction="0.58 0.005 0.0001" solimp="0.9 0.95 0.01" solref="0.005 1" margin="0" />
 
     <default class="upper_leg">
       <geom type="capsule" size="0.0046 0.0225" mass="0.005" material="black" euler="0 0 0"/>
@@ -61,18 +74,18 @@
 
     <default class="paw">
       <geom type="capsule" size="0.006 0.0025" pos="0.025 0 0" euler="90 0 0"
-            mass="0.0005" material="black" friction="0.6 0.06 0.06" />
+            mass="0.0005" material="black" friction="0.58 0.06 0.06" />
     </default>
   </default>
 
   <worldbody>
-    <geom name="floor" size="0 0 0.05" type="plane" material="floor_gray" contype="1" conaffinity="2"/>
+    <geom name="floor" friction="0.58 0.005 0.0001" size="0 0 0.05" type="plane" material="floor_gray" contype="1" conaffinity="2"/>
 
     <!-- Initial height = settled stand height (65.5 mm) + 0.5 mm: episodes start without a
          settling phase, so a reset must not begin with the paws inside the floor. -->
     <body name="body" pos="0 0 0.066">
-      <!-- 41 g plastic + 14 g ESP32 board -->
-      <geom name="body_box" type="box" size="0.0525 0.04 0.01" mass="0.055" material="yellow" />
+      <!-- 45 g plastic + ESP32 board; with the 4 shoulder servos below 101 g -->
+      <geom name="body_box" type="box" size="0.0525 0.04 0.01" mass="0.045" material="yellow" />
       <freejoint/>
       <!-- Shoulder servos: shaft on the shoulder axis (x=+-0.0525, y=+-0.05, z=+0.0025),
            housing extending inwards along x and y. -->
@@ -81,8 +94,8 @@
       <geom name="servo_LB" class="servo" pos="-0.047  0.036 0.0025"/>
       <geom name="servo_RB" class="servo" pos="-0.047 -0.036 0.0025"/>
 
-      <body name="battery" pos="-0.013 0.0 -0.015">
-        <geom name="battery_box" type="box" size="0.045 0.02 0.0075" mass="0.068" material="black" />
+      <body name="battery" pos="0.0056 -0.0056 -0.015">
+        <geom name="battery_box" type="box" size="0.045 0.02 0.0075" mass="0.058" material="black" />
       </body>
 
       <body name="left_upper_arm" pos="0.0525 0.05 -0.02">

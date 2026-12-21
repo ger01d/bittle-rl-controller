@@ -17,6 +17,7 @@
 #include "policy_weights.h"
 #include <LittleFS.h>
 #include "policy_core.h"
+#include "servo_step.h"
 #include "imu_filter.h"
 #ifdef POLICY_IK
 #ifdef IK_PHASE_SHIFT_ON
@@ -707,6 +708,38 @@ float readServoPosition(int joint) {
   return (rawAngle - calibratedZeroPosition[joint]) / rotationDirection[joint];
 }
 
+// Slow move of one walking joint (smoothstep, at most about 100 deg/s), blocking.
+void rampJoint(int joint, float to) {
+  float from = currentAng[joint];
+  unsigned long ms = 300 + (unsigned long)(fabsf(to - from) * 10.0f), t0 = millis();
+  while (true) {
+    float f = (millis() - t0) / (float)ms;
+    if (f > 1.0f) f = 1.0f;
+    setServo(joint, from + (to - from) * f * f * (3.0f - 2.0f * f));
+    lastCommandTime = millis();
+    if (f >= 1.0f) break;
+    delay(CONTROL_PERIOD_MS);
+  }
+}
+
+// Servo speed test, robot held in the air (user's idea 2026-12-21): slow ramp to `from`, full-speed step to `to`, one
+// position reading after waitMs, slow ramp back to zero. The normal PWM runs until the reading starts;
+// readServoPosition reconnects the servo to `to` whether or not it answered. One call = one reading.
+void servoStepTest(Stream &port, const ServoStep &st) {
+  rampJoint(st.dof, st.from);
+  delay(300);
+  unsigned long t0 = micros();
+  setServo(st.dof, st.to);
+  if (st.waitMs > 2) delay(st.waitMs - 2);
+  while (micros() - t0 < (unsigned long)st.waitMs * 1000UL) {}
+  unsigned long waited = micros() - t0;
+  float a = readServoPosition(st.dof);
+  long state = (long)fbRawPw[0], pw = (long)fbRawPw[1];
+  delay(200);
+  rampJoint(st.dof, 0.0f);
+  port.printf("W %d %.1f %.1f %d %lu %.2f %ld %ld\n", st.dof, st.from, st.to, st.waitMs, waited, a, pw, state);
+}
+
 void setAllJoints(int8_t angles[DOF]) {
   xSemaphoreTake(servoMutex, portMAX_DELAY);
   for (int i = 0; i < DOF; i++) {
@@ -1362,6 +1395,19 @@ void processSerialFrom(Stream &port) {
         delay(5);
       }
       port.println();
+      break;
+    }
+
+    case 'W': {
+      // Servo speed test (servo_step.h, servoStepTest): "W <dof> <from> <to> <wait_ms>", robot in the air. Reply
+      // "W <dof> <from> <to> <wait_ms> <waited_us> <measured deg | nan> <pulse us> <state>" or "W ERR <reason>".
+      String wa = port.readStringUntil('\n');
+      ServoStep st;
+      const char *e = parseServoStep(wa.c_str(), st);
+      if (!e && autonomousMode) e = "stop G mode first";
+      if (!e && battVolt < BATT_LOW_START_V) e = "battery off or low";
+      if (e) { port.printf("W ERR %s\n", e); break; }
+      servoStepTest(port, st);
       break;
     }
 

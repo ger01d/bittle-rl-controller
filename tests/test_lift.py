@@ -18,7 +18,7 @@ STEP = LIFT_MAX * 0.02 / G.LIFT_RATE_S
 
 @pytest.fixture(scope="module")
 def cfg():
-    return config.build(os.path.join(ROOT, "configs", "bittle_step.yaml"))
+    return config.build(os.path.join(ROOT, "configs", "bittle_step.yaml"), ["model.ik_lean=0"])   # the R2 layer, 41 inputs
 
 
 def rollout(env, n, seed=0):
@@ -74,7 +74,7 @@ def test_obs_rate_limit_and_paw_height(cfg):
     np.testing.assert_allclose(obs[:, 39], 1.0, atol=1e-6)                        # command stays last
     gain = (paw[150:].max(0) - paw[25:125].max(0)) * 100
     # gait without a policy: the body sways, so the rear (2.0 -> 2.7 cm, capped) gains less than it is told
-    assert (gain[:2] > 1.5).all() and (gain[2:] > 0.1).all(), gain
+    assert (gain[:2] > 1.2).all() and (gain[2:] > 0.1).all(), gain     # measured servo model: front ~1.3-1.4 cm
 
 
 def test_body_height_has_priority(cfg):
@@ -170,8 +170,9 @@ def test_random_commands_follow_the_lift(cfg):
     obs = np.concatenate(obs)
     f, vx = obs[:, 38], obs[:, 39] * cfg["command"]["obs_scale"]
     fwd = vx > 0
-    assert (vx[fwd] >= 0.03 + 0.02 * f[fwd] - 1e-5).all() and (vx[fwd] <= 0.20 - 0.08 * f[fwd] + 1e-5).all()
-    assert vx[fwd & (f == 1.0)].max() <= 0.12 + 1e-5 and vx[fwd & (f == 1.0)].min() >= 0.05 - 1e-5
+    (lo, hi), (llo, lhi) = cfg["command"]["vx_range"], cfg["command"]["lift_vx_range"]
+    assert (vx[fwd] >= lo + (llo - lo) * f[fwd] - 1e-5).all() and (vx[fwd] <= hi + (lhi - hi) * f[fwd] + 1e-5).all()
+    assert vx[fwd & (f == 1.0)].max() <= lhi + 1e-5 and vx[fwd & (f == 1.0)].min() >= llo - 1e-5
     assert (f[fwd] == 1.0).any() and (f[~fwd] < 1.0).all()                      # full lift forward, never backward
     # an env walking backward for a while has no lift any more (falls by 1/15 per step from 1)
     traj = np.stack(np.split(obs, len(obs) // 512))                                # (t, env, obs)
@@ -186,3 +187,13 @@ def test_schedules_are_used_as_given(cfg):
     obs, _, lift, _ = rollout(env, 120)
     np.testing.assert_allclose(obs[20:70, 39], 0.3, atol=1e-6)
     assert lift[-1] == LIFT_MAX
+
+
+def test_slow_power_leans_lifted_commands_to_the_slow_end():
+    """command.lift_slow_power: at full lift ~70 % of uniform forward commands land in 0.03-0.05 m/s; without lift unchanged."""
+    u = np.linspace(0.0, 1.0, 2001)
+    vx = 0.03 + u * 0.17
+    full = np.array([float(G.lift_speed(jp.array([v, 0.0]), LIFT_MAX, LIFT_MAX, (0.03, 0.20), (0.03, 0.08), 2.5)[0]) for v in vx])
+    none = np.array([float(G.lift_speed(jp.array([v, 0.0]), 0.0, LIFT_MAX, (0.03, 0.20), (0.03, 0.08), 2.5)[0]) for v in vx])
+    assert abs((full <= 0.05).mean() - 0.69) < 0.02 and full.min() >= 0.03 - 1e-6 and full.max() <= 0.08 + 1e-6
+    np.testing.assert_allclose(none, vx, atol=1e-6)

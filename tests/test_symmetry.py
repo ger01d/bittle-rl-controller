@@ -4,7 +4,7 @@ import jax.numpy as jp
 import numpy as np
 import pytest
 
-from bittle_rl_controller import symmetry
+from bittle_rl_controller import physics, symmetry
 from bittle_rl_controller.config import DEFAULTS
 from bittle_rl_controller.symmetry import JOINT_PERM, mirror_action, mirror_policy_obs
 
@@ -30,14 +30,20 @@ def _mirror_q_qd(q, qd, js):
     return jp.array(q), jp.array(qd)
 
 
-def test_mirror_maps_match_physics():
+def test_mirror_maps_match_physics(tmp_path):
     """A state and its mirror image (the gait half a cycle later, mirrored command and actions)
     must give mirror-image observations and the same reward."""
     from brax.mjx import pipeline
     from bittle_rl_controller.env import make_env
 
-    env_a = make_env(DEFAULTS, cmd_schedule=[(0.0, 0.10, 1.5)])
-    env_b = make_env(DEFAULTS, cmd_schedule=[(0.0, 0.10, -1.5)])
+    # The measured model has its centre of gravity 1.3 mm right: centre it. Grip 1.0: with 0.58 the paws slip,
+    # and MuJoCo's pyramidal friction cone is not exactly mirror-symmetric for slipping contacts.
+    xml = tmp_path / "bittle.xml"
+    bat = DEFAULTS["model"]["battery_pos"]
+    xml.write_text(physics.build_model_xml(dict(DEFAULTS["model"], battery_pos=[bat[0], 0.0, bat[2]], paw_friction=1.0,
+                                                floor_friction=1.0)))
+    env_a = make_env(DEFAULTS, xml_path=str(xml), cmd_schedule=[(0.0, 0.10, 1.5)])
+    env_b = make_env(DEFAULTS, xml_path=str(xml), cmd_schedule=[(0.0, 0.10, -1.5)])
     s_a = env_a.reset(jax.random.PRNGKey(3))
     ps = s_a.pipeline_state
     q_m, qd_m = _mirror_q_qd(ps.q, ps.qd, 7)
@@ -105,3 +111,22 @@ def test_install_adds_weighted_term_and_uninstall_restores():
     finally:
         symmetry.uninstall()
         ppo_losses.compute_ppo_loss = original
+
+
+def test_layout_maps_reproduce_the_old_maps_and_flip_the_sideways_lean():
+    for n, drop, lift in ((39, False, False), (40, True, False), (41, True, True)):
+        perm, sign, aperm, asign = symmetry.layout_maps(9, drop, lift)
+        ref_perm, ref_sign = symmetry._OBS_MAPS[n]
+        assert np.array_equal(perm, ref_perm) and np.array_equal(sign, ref_sign)
+        assert np.array_equal(aperm, symmetry.ACT_PERM) and (asign == 1).all()
+    maps = symmetry.layout_maps(11, True, True)
+    o = np.random.default_rng(0).normal(size=(5, 43)).astype(np.float32)
+    a = np.random.default_rng(1).normal(size=(5, 15)).astype(np.float32)
+    np.testing.assert_allclose(mirror_policy_obs(mirror_policy_obs(o, maps), maps), o)
+    np.testing.assert_allclose(mirror_action(mirror_action(a, maps), maps), a)
+    m = mirror_action(a, maps)
+    np.testing.assert_allclose(m[:, 9], a[:, 9])          # lean forward stays
+    np.testing.assert_allclose(m[:, 10], -a[:, 10])       # lean sideways: the other side
+    mo = mirror_policy_obs(o, maps)
+    np.testing.assert_allclose(mo[:, 32], -o[:, 32])      # its observation too
+    np.testing.assert_allclose(mo[:, [33, 34]], -o[:, [33, 34]])   # phase sin / cos after the 11 parameters

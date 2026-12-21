@@ -65,24 +65,36 @@ DEFAULTS = {
         "lift_vx_range": [],           # [min, max] forward speed at full lift [m/s]: the speed range narrows
                                        # linearly with the lift, as the firmware's stick range; [] = off
         "lift_backward": True,         # False: no higher steps while walking backward (firmware: R2 off there)
+        "lift_slow_power": 1.0,        # > 1: with higher steps, random forward speeds lean to the slow end of the
+                                       # narrowed range (u -> u ** (1 + (p - 1) * lift fraction)); training only
     },
     "model": {
-        # Measured servo / robot model (P1S datasheet + fits of step / chirp tests on the robot)
-        "kp": 5.0,                     # servo position gain [N m/rad]
-        "forcerange": 0.3,             # servo torque limit [N m]
-        "damping": 0.0186,             # joint damping [N m s/rad]
-        "armature": 0.00025,           # rotor + gear inertia [kg m^2]
+        # Robot model = model/bittle.xml (values measured on Bittle, 2026-12-21; see the comment there). Servo: top
+        # speed ~1320 deg/s without load (servo test), set to 1000 = forcerange / damping; it slows down over the
+        # last 26 deg = forcerange / kp. Versions 1.0 / 1.1 used other values: configs/bittle_walk.yaml.
+        "kp": 0.661,                   # servo position gain [N m/rad]
+        "forcerange": 0.3,             # servo torque limit [N m] (P1S datasheet)
+        "damping": 0.01719,            # joint damping [N m s/rad]
+        "armature": 0.00005,           # rotor + gear inertia [kg m^2]
         "frictionloss": 0.02,          # joint friction [N m]
-        "battery_pos": [-0.013, 0.0, -0.015],   # battery in the body frame [m] (front of the belly slot)
+        "battery_pos": [0.0056, -0.0056, -0.015],   # battery in the body frame [m]: placed so that the whole robot's centre
+                                       # of gravity is the weighed one (bittle.xml)
         # Soft legs (from finger taps on the standing robot: 0.8 / 0.0005 swings 6 times per second). Sideways: one passive hinge per shoulder / hip, 0 = rigid.
         "leg_flex_stiffness": 0.0,     # [N m/rad]
         "leg_flex_damping": 0.003,     # [N m s/rad]
         "knee_flex_stiffness": 0.0,    # the same at the knee: the shin gives way sideways, 0 = rigid [N m/rad]
         "knee_flex_damping": 0.001,    # [N m s/rad]
         "leg_play_deg": 0.0,           # free play of the shoulder / hip sideways, +- [deg] (a second hinge)
-        # Paw friction. MuJoCo uses the higher value of paw and floor (floor: 1.0), so only values above
-        # 1.0 change the grip. 2.0 reproduces the body shaking of the real robot (tools/fit_model.py).
-        "paw_friction": 0.6,
+        # Grip. MuJoCo uses the higher value of the two touching geoms, so paw_friction acts only up to
+        # floor_friction (measured: Bittle's paws slide at 30 deg -> 0.58 for both).
+        "paw_friction": 0.58,
+        "floor_friction": 0.58,        # floor and every robot geom except the paws
+        # Masses [g] (kitchen scale): main body (plastic, board, 4 shoulder servos) and battery; legs as in bittle.xml.
+        # No explicit inertials: brax merges the battery into the main body and must still count it.
+        "body_mass_g": 101.0,
+        "battery_mass_g": 58.0,
+        "cog_offset_mm": [0.0, 0.0],   # fixed shift of the whole robot's centre of gravity from the weighed one in bittle.xml
+                                       # (moves the battery) [front-back, sideways (+ = left)] [mm]
         # Angle error of every servo, U(+- this) [deg], drawn once per episode. The policy does not see it.
         "servo_error_deg": 0.0,
         # Centre of gravity of the whole robot: moved by U(+- this) [front-back, sideways] in mm, drawn
@@ -98,6 +110,10 @@ DEFAULTS = {
         "ik_param_rate_s": 0.3,        # time for L, H, T to move through their full range [s]
         "ik_phase_shift": 0.1,         # per-leg phase shift +- this many cycles
         "ik_phase_shift_rate_s": 0.3,  # time for a shift to move through its full range [s]
+        "ik_lean": 0,                  # balance parameters of the gait: 0 none, 1 lean forward/backward (paws
+                                       # shift +-1.5 cm), 2 + lean sideways (one side +-1 cm lower); firmware IK_LEAN
+        "ik_swing_min": 0.2,           # lowest swing fraction (share of the cycle a paw is in the air); the servos
+                                       # need ~0.15 s for a high step up and down (firmware IK_S_MIN)
     },
     "ppo": {
         "num_timesteps": 60_000_000,

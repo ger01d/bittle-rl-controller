@@ -44,7 +44,7 @@ MAGIC, VERSION = b"BRLP", 2
 NAME_LEN = 32
 FIRMWARE_BLOB_MAX = 69632      # POLICY_BLOB_MAX in bittle_rl_dev.ino
 TEST_STEPS = (0, 50, 125, 249)
-FIRMWARE_OBS_SIZES = (39, 40, 41)  # 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm)
+FIRMWARE_OBS_SIZES = (39, 40, 41)  # 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm); + model.ik_lean
 
 
 @dataclasses.dataclass
@@ -144,7 +144,8 @@ def build_pack(run_dir, ckpt=None):
     mids = [int((e[0] + prog[0] / 2) / 0.02) for e in sched]
     idx = sorted({t for t in (*TEST_STEPS, *mids) if t < len(r["obs"])})
     ik = {"rate_s": float(mdl["ik_param_rate_s"]), "phase_shift": float(mdl["ik_phase_shift"]),
-          "phase_shift_rate_s": float(mdl["ik_phase_shift_rate_s"]),
+          "phase_shift_rate_s": float(mdl["ik_phase_shift_rate_s"]), "s_min": float(mdl.get("ik_swing_min", 0.2)),
+          "lean": int(mdl.get("ik_lean", 0)),
           "cmd_vx_max": float(c["vx_range"][1]),
           # backward top speed [m/s, > 0]: -min(vx_back_range); 0.05 (the firmware default) if none
           "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05])), "drop_max_cm": drop_max, "lift_max_cm": lift_max}
@@ -216,7 +217,7 @@ def write_header(pack: PolicyPack, path, source=""):
         f"#define POLICY_NUM_LAYERS {len(pack.layers)}",
         f'#define POLICY_NAME "{pack.name}"',
         f"#define POLICY_N_TEST {len(pack.test_obs)}",
-        "// IK gait layer (policy_core.h): the 13 outputs steer the gait, which gives the joint targets",
+        "// IK gait layer (policy_core.h): the 13 (+ lean) outputs steer the gait, which gives the joint targets",
         "#define POLICY_IK 1",
         "#define IK_FEEDFORWARD 1",
         f"#define IK_PARAM_RATE_S {_cf(pack.ik['rate_s'])}",
@@ -224,7 +225,11 @@ def write_header(pack: PolicyPack, path, source=""):
         f"#define IK_PHASE_SHIFT {_cf(pack.ik['phase_shift'])}",
         f"#define IK_PHASE_SHIFT_RATE_S {_cf(pack.ik['phase_shift_rate_s'])}",
         "#define IK_GAIT_FAMILY 1   // swing fraction, rear lag (walk..trot), T 0.4..2.5 s",
-        f"#define POLICY_CMD_VX_MAX {pack.ik['cmd_vx_max']:.3f}   // trained forward speed range top [m/s]",
+        *([] if abs(pack.ik.get("s_min", 0.2) - 0.2) < 1e-9 else [
+            f"#define IK_S_MIN {_cf(pack.ik['s_min'])}   // lowest swing fraction (trained model.ik_swing_min)"]),
+        *([] if not pack.ik.get("lean") else [
+            f"#define IK_LEAN {int(pack.ik['lean'])}   // balance parameters: 1 lean forward/backward, 2 + lean sideways"]),
+        f"#define POLICY_CMD_VX_MAX {pack.ik['cmd_vx_max']:.3f}   // forward top speed: firmware clamp + pad full stick [m/s]",
         f"#define POLICY_CMD_VX_BACK_MAX {pack.ik['cmd_vx_back_max']:.3f}   // backward top speed: firmware clamp + pad full stick [m/s]",
         *([] if not pack.ik.get("drop_max_cm") else [
             f"#define IK_DROP_MAX_CM {_cf(pack.ik['drop_max_cm'])}   // body height command (L2): lowest position [cm]",
@@ -309,6 +314,9 @@ def main(argv=None):
     p.add_argument("--ckpt", type=int)
     p.add_argument("--header", default=DEFAULT_HEADER, help="compiled-in policy header to write")
     p.add_argument("--no-header", action="store_true", help="only write <run>/export/")
+    p.add_argument("--cmd-vx-max", type=float, metavar="V",
+                   help="cap the firmware/pad forward top speed [m/s, > 0] below the trained range "
+                        "(POLICY_CMD_VX_MAX; also the top speed with L2 unless --cmd-vx-low is given)")
     p.add_argument("--cmd-vx-back-max", type=float, metavar="V",
                    help="cap the firmware/pad backward top speed [m/s, > 0] below the trained range "
                         "(POLICY_CMD_VX_BACK_MAX; the pretrained policy uses 0.10)")
@@ -328,6 +336,12 @@ def main(argv=None):
     from . import firmware_model as fm
 
     pack, r = build_pack(args.run, args.ckpt)
+    if args.cmd_vx_max is not None:
+        trained = pack.ik["cmd_vx_max"]
+        if not 0.03 <= args.cmd_vx_max <= trained + 1e-9:
+            raise SystemExit(f"--cmd-vx-max {args.cmd_vx_max}: must be within 0.03 .. trained {trained}")
+        pack.ik["cmd_vx_max"] = float(args.cmd_vx_max)
+        print(f"forward top speed capped: {args.cmd_vx_max:.3f} m/s (trained {trained:.3f})")
     if args.cmd_vx_back_max is not None:
         trained = pack.ik["cmd_vx_back_max"]
         if not 0.03 <= args.cmd_vx_back_max <= trained + 1e-9:
@@ -353,15 +367,20 @@ def main(argv=None):
         if not 60.0 <= args.shoulder_max <= 80.0:
             raise SystemExit("--shoulder-max: must be within 60 .. 80 deg")
         pack.cfg["joint_max_deg"][[0, 2]] = args.shoulder_max
-    if pack.obs_size not in FIRMWARE_OBS_SIZES:
-        raise SystemExit(f"policy obs size {pack.obs_size}: the firmware takes {FIRMWARE_OBS_SIZES}")
+    lean = int(pack.ik.get("lean", 0)) if pack.ik else 0
+    if pack.obs_size - lean not in FIRMWARE_OBS_SIZES:
+        raise SystemExit(f"policy obs size {pack.obs_size}: the firmware takes {FIRMWARE_OBS_SIZES} "
+                         f"(+ {lean} lean values)")
     out_dir = os.path.join(args.run, "export")
     os.makedirs(out_dir, exist_ok=True)
 
     blob = pack_bin(pack)
     if len(blob) > FIRMWARE_BLOB_MAX:
-        raise SystemExit(f"policy.bin is {len(blob):,} bytes; the firmware's static store holds "
-                         f"{FIRMWARE_BLOB_MAX:,} (POLICY_BLOB_MAX in bittle_rl_dev.ino)")
+        msg = (f"policy.bin is {len(blob):,} bytes; the dev firmware's upload store holds "
+               f"{FIRMWARE_BLOB_MAX:,} (POLICY_BLOB_MAX in bittle_rl_dev.ino)")
+        if args.no_header:
+            raise SystemExit(msg)
+        print(f"WARNING: {msg}: only the compiled-in header works for this policy")
     with open(os.path.join(out_dir, "policy.bin"), "wb") as f:
         f.write(blob)
     npz = {f"hidden_{k}_kernel": w for k, (w, _) in enumerate(pack.layers)}

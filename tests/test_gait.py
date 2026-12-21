@@ -94,3 +94,29 @@ def test_mirror_is_half_a_cycle_later(d):
         full = jp.concatenate([prm, dphi])[symmetry.ACT_PERM]
         b = np.asarray(g.joint_deg(ph + 0.5, full[:9], CX, CH, g.gait_offsets(d, full[8]) + full[9:]))
         np.testing.assert_allclose(b, a[symmetry.JOINT_PERM], atol=1e-3)
+
+
+def test_swing_min_only_moves_the_lower_clip_of_the_swing_fraction():
+    """model.ik_swing_min: default 0.2 unchanged; 0.1 lets the policy shorten the swing, nothing else moves."""
+    a = jp.array([0.0] * 7 + [-1.0, 0.0])
+    p20 = np.asarray(g.params_ff_residual(jp.float32(0.05), jp.float32(0.0), a))
+    p10 = np.asarray(g.params_ff_residual(jp.float32(0.05), jp.float32(0.0), a, s_min=0.1))
+    assert abs(p20[7] - 0.2) < 1e-6 and abs(p10[7] - 0.1) < 1e-6
+    np.testing.assert_allclose(np.delete(p20, 7), np.delete(p10, 7))
+
+
+def test_lean_moves_the_stance_centres():
+    """model.ik_lean: lean_fwd shifts every paw centre back (body forward), lean_side lowers the left legs;
+    with lean 0 the joint angles are those of the 9 parameters."""
+    base = jp.array([2.0, 2.0, 2.0, 2.0, 1.0, 2.0, 1.2, 0.25, 0.25])
+    off = g.gait_offsets(1.0, 0.25)
+    for ph in (0.1, 0.45, 0.8):
+        ref = np.asarray(g.joint_deg(ph, base, CX, CH, off, 1.0))
+        np.testing.assert_allclose(np.asarray(g.joint_deg(ph, jp.concatenate([base, jp.zeros(2)]), CX, CH, off, 1.0)), ref, atol=1e-5)
+        lean = np.asarray(g.joint_deg(ph, jp.concatenate([base, jp.array([0.8, 0.5])]), CX, CH, off, 1.0))
+        moved = np.asarray(g.joint_deg(ph, base, CX - 0.8, CH - 0.5 * np.array([1, -1, 1, -1]), off, 1.0))
+        np.testing.assert_allclose(lean, moved, atol=1e-5)
+    assert g.n_params(0) == 9 and g.n_params(2) == 11
+    p = np.asarray(g.params_ff_residual(jp.float32(0.08), jp.float32(0.0), jp.array([0.0] * 9 + [1.0, -1.0])))
+    np.testing.assert_allclose(p[9:], [g.LEAN_FWD_MAX, -g.LEAN_SIDE_MAX])
+    np.testing.assert_allclose(np.asarray(g.params_to_norm(jp.asarray(p)))[9:], [1.0, -1.0], atol=1e-6)

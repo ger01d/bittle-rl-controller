@@ -44,7 +44,7 @@ def test_physics_feels_it():
         return 1000 * jp.array([-f[4], f[3]]) / f[2], f[2]
     centre, weight = carried_at_mm(jp.zeros(2))
     moved, _ = carried_at_mm(jp.array([-4.0, 2.0]))
-    assert abs(float(weight) - 0.269 * 9.81) < 0.05
+    assert abs(float(weight) - 0.249 * 9.81) < 0.05                # bittle.xml: 249 g, battery counted (brax merges it)
     np.testing.assert_allclose(np.asarray(moved - centre), [-4.0, 2.0], atol=0.4)
 
 

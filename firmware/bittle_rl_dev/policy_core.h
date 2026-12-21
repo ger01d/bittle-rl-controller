@@ -24,14 +24,22 @@
 #if defined(IK_LIFT_MAX_CM) && !defined(IK_DROP_MAX_CM)
 #error "IK_LIFT_MAX_CM needs IK_DROP_MAX_CM"
 #endif
-#if defined(IK_LIFT_MAX_CM)
-#define PC_OBS 41                 // + body height at [37], higher steps (applied lift / IK_LIFT_MAX_CM) at [38], command [39:41]
-#elif defined(IK_DROP_MAX_CM)
-#define PC_OBS 40                 // + body height (applied drop / IK_DROP_MAX_CM) at [37], command [38:40]
-#else
-#define PC_OBS 39
+// IK_LEAN 1 / 2 (model.ik_lean): + lean forward/backward [, + lean sideways] as gait parameters 9 [, 10]:
+// every index after the parameter block moves by IK_LEAN (obs and outputs).
+#ifndef IK_LEAN
+#define IK_LEAN 0
 #endif
-#define PC_NOUT 13
+#if IK_LEAN < 0 || IK_LEAN > 2
+#error "IK_LEAN must be 0, 1 or 2"
+#endif
+#if defined(IK_LIFT_MAX_CM)
+#define PC_OBS (41 + IK_LEAN)     // + body height at [37], higher steps (applied lift / IK_LIFT_MAX_CM) at [38], command [39:41]
+#elif defined(IK_DROP_MAX_CM)
+#define PC_OBS (40 + IK_LEAN)     // + body height (applied drop / IK_DROP_MAX_CM) at [37], command [38:40]
+#else
+#define PC_OBS (39 + IK_LEAN)
+#endif
+#define PC_NOUT (13 + IK_LEAN)
 #elif !defined(IK_PHASE_SHIFT_ON)
 #define PC_OBS 33
 #define PC_NOUT 7
@@ -293,11 +301,26 @@ static const float IK_HI[IK_NPAR] = {4.0f, 4.0f, 4.0f, 4.0f, 1.5f, 2.5f, 2.5f}; 
 static const float IK_RES[IK_NPAR] = {2.0f, 2.0f, 2.0f, 2.0f, 0.75f, 1.25f, 0.5f};    // RESIDUAL
 #else
 // gait family: + s (swing fraction), lam (rear lag); T down to 0.4 s, T correction relative (+-30 %)
-#define IK_NPAR 9
-static const float IK_LO[IK_NPAR] = {-4.0f, -4.0f, -4.0f, -4.0f, 0.0f, 0.0f, 0.4f, 0.2f, 0.25f};  // PARAM_LO_GF
-static const float IK_HI[IK_NPAR] = {4.0f, 4.0f, 4.0f, 4.0f, 1.5f, 2.5f, 2.5f, 0.5f, 0.5f};      // PARAM_HI_GF
-static const float IK_RES[IK_NPAR] = {2.0f, 2.0f, 2.0f, 2.0f, 0.75f, 1.25f, 0.3f, 0.25f, 0.25f}; // RESIDUAL_GF
+// + lean (ik_gait_gen LEAN_*): lean_fwd [cm] = all stance centres x - lean_fwd (+-1.5), lean_side [cm] =
+// stance heights left - lean_side, right + lean_side (+-1.0); feed-forward 0, correction = the full range.
+#define IK_NPAR (9 + IK_LEAN)
+#if IK_LEAN == 2
+#define IK_LEAN_LO , -1.5f, -1.0f
+#define IK_LEAN_HI , 1.5f, 1.0f
+#elif IK_LEAN == 1
+#define IK_LEAN_LO , -1.5f
+#define IK_LEAN_HI , 1.5f
+#else
+#define IK_LEAN_LO
+#define IK_LEAN_HI
+#endif
+static const float IK_LO[IK_NPAR] = {-4.0f, -4.0f, -4.0f, -4.0f, 0.0f, 0.0f, 0.4f, 0.2f, 0.25f IK_LEAN_LO};  // PARAM_LO_GF
+static const float IK_HI[IK_NPAR] = {4.0f, 4.0f, 4.0f, 4.0f, 1.5f, 2.5f, 2.5f, 0.5f, 0.5f IK_LEAN_HI};      // PARAM_HI_GF
+static const float IK_RES[IK_NPAR] = {2.0f, 2.0f, 2.0f, 2.0f, 0.75f, 1.25f, 0.3f, 0.25f, 0.25f IK_LEAN_HI}; // RESIDUAL_GF
 static const float IK_S_FF = 0.25f, IK_LAM_FF = 0.25f, IK_GF_RATE_S_PATTERN = 1.0f;
+#ifndef IK_S_MIN
+#define IK_S_MIN 0.2f   // lowest swing fraction (model.ik_swing_min); only the residual clip uses it
+#endif
 #endif
 static const float IK_K_SPEED = 0.0265f, IK_KAPPA_PIVOT = 4.5f, IK_FF_T = 1.5f, IK_FF_L_OUT_MAX = 3.5f;
 static const float IK_FF_H_FRONT = 0.5f, IK_FF_H_REAR = 2.0f;
@@ -333,6 +356,7 @@ inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f, float lif
   s.params[4] = 0.0f; s.params[5] = 0.0f; s.params[6] = 0.5f * (1.0f + 2.5f);   // T_MIN, T_MAX: 1.75 s
 #ifdef IK_GAIT_FAMILY
   s.params[7] = IK_S_FF; s.params[8] = IK_LAM_FF;
+  for (int i = 9; i < IK_NPAR; i++) s.params[i] = 0.0f;   // no lean
 #endif
   s.phase = 0.0f; s.dir = 1.0f;
   for (int k = 0; k < 4; k++) s.dphi[k] = 0.0f;
@@ -358,6 +382,7 @@ inline void ikFeedforward(float v, float yaw, float out[IK_NPAR]) {
   out[4] = IK_FF_H_FRONT; out[5] = IK_FF_H_REAR; out[6] = T;
 #ifdef IK_GAIT_FAMILY
   out[7] = IK_S_FF; out[8] = IK_LAM_FF;
+  for (int i = 9; i < IK_NPAR; i++) out[i] = 0.0f;        // lean: feed-forward 0
 #endif
 }
 // buildGait: leg phase -> (lon, ver); swing 1/4 cycle, sweep 3/4.
@@ -436,7 +461,11 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
 #ifdef IK_GAIT_FAMILY
       if (i == 6) t = target[6] * (1.0f + ai * IK_RES[6]);   // cycle correction relative
 #endif
-      target[i] = t < IK_LO[i] ? IK_LO[i] : (t > IK_HI[i] ? IK_HI[i] : t);
+      float lo = IK_LO[i];
+#ifdef IK_GAIT_FAMILY
+      if (i == 7) lo = IK_S_MIN;
+#endif
+      target[i] = t < lo ? lo : (t > IK_HI[i] ? IK_HI[i] : t);
     }
   } else {
     for (int i = 0; i < IK_NPAR; i++) {
@@ -446,7 +475,7 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
   }
   for (int i = 0; i < IK_NPAR; i++) {
 #ifdef IK_GAIT_FAMILY
-    float step = (IK_HI[i] - IK_LO[i]) * dt / (i >= 7 ? IK_GF_RATE_S_PATTERN : rateS);
+    float step = (IK_HI[i] - IK_LO[i]) * dt / (i == 7 || i == 8 ? IK_GF_RATE_S_PATTERN : rateS);
 #else
     float step = (IK_HI[i] - IK_LO[i]) * dt / rateS;
 #endif
@@ -485,6 +514,12 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
     float H = ikSwingHeight(s, k);
     float cx, ch;
     ikCentre(s, k, cx, ch);
+#if defined(IK_GAIT_FAMILY) && IK_LEAN >= 1
+    cx -= s.params[9];                                    // lean forward / backward
+#endif
+#if defined(IK_GAIT_FAMILY) && IK_LEAN >= 2
+    ch -= (k % 2 == 0 ? 1.0f : -1.0f) * s.params[10];     // lean sideways: left legs (LF, LB) lower for +
+#endif
     float x = cx + s.params[k] * lon;
     float h = ch - H * ver;
     float q1, q2;

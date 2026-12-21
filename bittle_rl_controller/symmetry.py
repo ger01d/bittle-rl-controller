@@ -41,39 +41,67 @@ OBS_SIGN_LIFT = np.insert(OBS_SIGN_DROP, 38, 1.0)
 _OBS_MAPS = {39: (OBS_PERM, OBS_SIGN), 40: (OBS_PERM_DROP, OBS_SIGN_DROP), 41: (OBS_PERM_LIFT, OBS_SIGN_LIFT)}
 
 
-def mirror_policy_obs(obs):
-    """Mirror image of a policy observation (..., 39 / 40 / 41)."""
-    if obs.shape[-1] not in _OBS_MAPS:
-        raise ValueError(f"no mirror map for policy obs size {obs.shape[-1]}")
-    perm, sign = _OBS_MAPS[obs.shape[-1]]
+def layout_maps(n_params=9, drop=False, lift=False):
+    """Mirror maps for an env layout: (obs perm, obs sign, action perm, action sign).
+    n_params = 9 gait parameters (+ lean_fwd: unchanged, + lean_side: flips sign, model.ik_lean)."""
+    if n_params not in (9, 10, 11):
+        raise ValueError(f"no mirror map for {n_params} gait parameters")
+    par_perm = np.concatenate([LEG_PERM, [4, 5, 6, 7, 8], np.arange(9, n_params)]).astype(int)
+    par_sign = np.ones(n_params, np.float32)
+    if n_params == 11:
+        par_sign[10] = -1.0                               # lean sideways: the other side
+    act_perm = np.concatenate([par_perm, n_params + LEG_PERM])
+    act_sign = np.concatenate([par_sign, np.ones(4, np.float32)])
+    ph = 22 + n_params                                    # phase sin / cos, then the 4 shifts
+    perm = [np.arange(6), 6 + JOINT_PERM, 14 + JOINT_PERM, 22 + par_perm, [ph, ph + 1], ph + 2 + LEG_PERM]
+    sign = [np.array([1, -1, 1, -1, -1, 1], np.float32), np.ones(16, np.float32), par_sign, -np.ones(2, np.float32),
+            np.ones(4, np.float32)]
+    c = ph + 6
+    extra = int(drop) + int(lift)                         # drop, lift: unchanged
+    perm.append(c + np.arange(extra + 2))
+    sign.append(np.array([1.0] * (extra + 1) + [-1.0], np.float32))   # speed stays, yaw rate flips
+    return np.concatenate(perm).astype(int), np.concatenate(sign).astype(np.float32), act_perm, act_sign
+
+
+def mirror_policy_obs(obs, maps=None):
+    """Mirror image of a policy observation (..., 39 / 40 / 41, or any layout with maps = layout_maps(...))."""
+    if maps is None:
+        if obs.shape[-1] not in _OBS_MAPS:
+            raise ValueError(f"no mirror map for policy obs size {obs.shape[-1]}")
+        perm, sign = _OBS_MAPS[obs.shape[-1]]
+    else:
+        perm, sign = maps[0], maps[1]
     return obs[..., perm] * sign
 
 
-def mirror_action(act):
-    """Mirror image of an action / action mean (..., 13)."""
-    return act[..., ACT_PERM]
+def mirror_action(act, maps=None):
+    """Mirror image of an action / action mean (..., 13, or any layout with maps)."""
+    if maps is None:
+        return act[..., ACT_PERM]
+    return act[..., maps[2]] * maps[3]
 
 
-def mirror_obs_dict(obs):
+def mirror_obs_dict(obs, maps=None):
     """Mirror the policy part of an observation dict; the critic's privileged obs is unused by
     the policy network and passed through unchanged."""
     out = dict(obs)
-    out["state"] = mirror_policy_obs(obs["state"])
+    out["state"] = mirror_policy_obs(obs["state"], maps)
     return out
 
 
-def symmetry_loss(policy_apply, normalizer_params, policy_params, obs, action_size=13):
+def symmetry_loss(policy_apply, normalizer_params, policy_params, obs, action_size=13, maps=None):
     """Mean over the batch of the squared mirror-equivariance error of the action mean."""
     mu = policy_apply(normalizer_params, policy_params, obs)[..., :action_size]
-    mu_m = policy_apply(normalizer_params, policy_params, mirror_obs_dict(obs))[..., :action_size]
-    return jp.mean(jp.sum(jp.square(mu - mirror_action(mu_m)), axis=-1))
+    mu_m = policy_apply(normalizer_params, policy_params, mirror_obs_dict(obs, maps))[..., :action_size]
+    return jp.mean(jp.sum(jp.square(mu - mirror_action(mu_m, maps)), axis=-1))
 
 
 _ORIGINAL = None
 
 
-def install(weight, action_size=13):
-    """Wrap brax's PPO loss with + weight * L_sym (metric 'sym_loss'). Call before ppo.train()."""
+def install(weight, action_size=13, maps=None):
+    """Wrap brax's PPO loss with + weight * L_sym (metric 'sym_loss'). Call before ppo.train().
+    maps: layout_maps(...) of the env (None: chosen by the obs size, the layouts without lean)."""
     global _ORIGINAL
     from brax.training.agents.ppo import losses as ppo_losses
 
@@ -85,7 +113,7 @@ def install(weight, action_size=13):
     def compute_ppo_loss_sym(params, normalizer_params, data, rng, ppo_network, **kwargs):
         loss, metrics = original(params, normalizer_params, data, rng, ppo_network, **kwargs)
         l_sym = symmetry_loss(ppo_network.policy_network.apply, normalizer_params, params.policy,
-                              data.observation, action_size)
+                              data.observation, action_size, maps)
         metrics = dict(metrics)
         metrics["sym_loss"] = l_sym
         return loss + weight * l_sym, metrics

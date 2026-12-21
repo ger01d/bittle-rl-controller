@@ -27,6 +27,8 @@ struct Par {
   double pawT, pawD;          // paw contact: time constant [s], damping ratio (MuJoCo solref)
   double filter;              // IMU orientation: 0 exact, 1 firmware filter (gentle while walking), 2 strong pull always
                               // (firmware until 2026-12-17)
+  double force, armS, dampS;  // servo torque limit [N m], rotor inertia and servo damping as factors on the model
+  double bodyG, battG;        // mass of the main body and of the battery [g] (legs unchanged)
   long seed;                  // start noise
 };
 enum { OUT = 15 };            // roll, pitch (as measured) [deg], roll / pitch rate [rad/s], phase, true roll,
@@ -75,18 +77,32 @@ int main(int argc, char **argv) {
   }
   for (int k = 0; k < 4; k++) { char n[32]; snprintf(n, 32, "site_paw_%s", leg[k]); site[k] = mj_name2id(m0, mjOBJ_SITE, n); }
   std::vector<float> out((size_t)N * OUT);
+  FILE *qposFile = getenv("FIT_QPOS") ? fopen(getenv("FIT_QPOS"), "wb") : nullptr;   // optional: qpos per step (videos)
   Par p;
   auto readPar = [&p]() {
     double *v[] = {&p.k, &p.c, &p.play, &p.com, &p.batt, &p.height, &p.imu, &p.slopeX, &p.slopeY, &p.upR, &p.loR,
                    &p.servo[0], &p.servo[1], &p.servo[2], &p.servo[3], &p.servo[4], &p.servo[5], &p.servo[6], &p.servo[7],
-                   &p.friction, &p.pawT, &p.pawD, &p.kp, &p.gear, &p.kneeK, &p.kneeC, &p.filter};
+                   &p.friction, &p.pawT, &p.pawD, &p.kp, &p.gear, &p.kneeK, &p.kneeC, &p.filter,
+                   &p.force, &p.armS, &p.dampS, &p.bodyG, &p.battG};
     for (double *x : v) if (scanf("%lf", x) != 1) return false;
     return scanf("%ld", &p.seed) == 1;
   };
   while (readPar()) {
     mjModel *m = mj_copyModel(nullptr, m0);
     mjData *d = mj_makeData(m);
-    double ratio = m->body_subtreemass[body] / m->body_mass[body];
+    auto setMass = [&](int b, double kg) {       // new mass, inertia scaled with it
+      if (b < 0 || kg <= 0) return;
+      double s = kg / m->body_mass[b]; m->body_mass[b] = kg; for (int i = 0; i < 3; i++) m->body_inertia[3 * b + i] *= s;
+    };
+    setMass(body, p.bodyG * 0.001);
+    setMass(mj_name2id(m, mjOBJ_BODY, "battery"), p.battG * 0.001);
+    for (int i = 0; i < 8; i++) {
+      int dof = m->jnt_dofadr[jid(m, servo[i])];
+      m->dof_armature[dof] *= p.armS; m->dof_damping[dof] *= p.dampS;
+      m->actuator_forcerange[2 * act[i]] = -p.force; m->actuator_forcerange[2 * act[i] + 1] = p.force;
+    }
+    double total = 0; for (int b = 1; b < m->nbody; b++) total += m->body_mass[b];
+    double ratio = total / m->body_mass[body];   // = whole robot / main body
     m->body_ipos[3 * body + 1] += p.com * 0.001 * ratio;
     m->body_ipos[3 * body] += p.batt * 0.001 * ratio;
     m->body_ipos[3 * body + 2] += p.height * 0.001 * ratio;
@@ -187,6 +203,7 @@ int main(int argc, char **argv) {
       o[5] = rollOf(d->qpos + 3); o[6] = d->qpos[0]; o[7] = d->qpos[1]; o[8] = yawOf(d->qpos + 3) * 57.29577951;
       for (int k = 0; k < 4; k++) o[9 + k] = d->site_xpos[3 * site[k] + 2];
       o[13] = ik.params[8] + 0.5f * (ik.dphi[2] - ik.dphi[0] + ik.dphi[3] - ik.dphi[1]); o[14] = ik.params[7];
+      if (qposFile) for (int i = 0; i < m->nq; i++) { float v = (float)d->qpos[i]; fwrite(&v, sizeof v, 1, qposFile); }
     }
     if (gUnstable) for (float &v : out) v = NAN;      // unusable parameters
     gUnstable = 0;

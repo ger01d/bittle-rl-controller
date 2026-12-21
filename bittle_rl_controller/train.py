@@ -206,7 +206,7 @@ def train(cfg, run_dir):
     from . import symmetry
     sym_w = float(cfg.get("symmetry", {}).get("weight", 0.0))
     if sym_w > 0:
-        symmetry.install(sym_w, env.action_size)
+        symmetry.install(sym_w, env.action_size, symmetry.layout_maps(env._ik_npar, env._drop_on, env._lift_on))
         print(f"Mirror-symmetry loss on (weight {sym_w})", flush=True)
     try:
         _, params, _ = ppo_lib.train(
