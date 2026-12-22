@@ -25,6 +25,11 @@ in as it was weighed: turned by 180° compared with Petoi's assembly (connector 
 first position counted from the back of the belly slot.** With the weight further forward, Bittle can roll over
 with R2.
 
+<img src="docs/media/bittle-features-sim.webp" alt="Simulation in four views: walking forward, in curves and backward; crawling with L2; higher steps with R2 from the side and from the front" width="800">
+
+*Simulation of version 1.2. Top left: forward 0.20 m/s, curves, backward. Top right: crawling with L2.
+Bottom: higher steps with R2, from the side and from the front.*
+
 **New in 1.1: crawling.** Pull L2 and Bittle ducks, to get under obstacles. The height follows the trigger:
 
 <img src="docs/media/bittle-crawl-sim.gif" alt="Simulation: the body goes down and up with the L2 trigger while Bittle walks" width="400">
