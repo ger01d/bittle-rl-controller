@@ -11,7 +11,7 @@ driven with a PS4 DualShock 4. A small neural network runs on Bittle's own BiBoa
 * **higher steps:** the R2 trigger lifts the paws higher, to step over cables and small edges;
 * no PC needed while it walks.
 
-<img src="docs/media/bittle-rl-controller.gif" alt="Bittle walking with the DualShock" width="400">
+<img src="docs/media/bittle-rl-controller.webp" alt="Bittle walking with the DualShock" width="800">
 
 *On the robot, driven with the DualShock (version 1.0).*
 

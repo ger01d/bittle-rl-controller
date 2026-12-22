@@ -32,5 +32,5 @@ firmware/*/petoi_icm42670p.*
 *_path.png
 report*.json
 
-# Full-size video source (73 MB); the README uses the compressed docs/media/bittle-rl-controller.gif
+# Full-size video source (73 MB); the README uses the compressed docs/media/bittle-rl-controller.webp
 docs/media/*_original.*
