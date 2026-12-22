@@ -18,7 +18,7 @@ driven with a PS4 DualShock 4. A small neural network runs on Bittle's own BiBoa
 *Simulation: 0.20 m/s forward, curves left and right at 0.15 m/s, then backward 0.10 m/s straight and in a curve.
 Both show version 1.0.*
 
-**New since 1.1 (not released yet): higher steps and a measured robot model.** Pull R2 and Bittle lifts its
+**New in 1.2: higher steps and a measured robot model.** Pull R2 and Bittle lifts its
 paws higher. The policy also learned to shift its body over the paws to keep its balance on three legs. It was
 trained in a robot model measured on Bittle: servo speed, weights and the centre of gravity. **Put the battery
 in as it was weighed: turned by 180° compared with Petoi's assembly (connector to the front) and locked in the
@@ -45,9 +45,10 @@ There are two firmware variants:
 * A **Petoi Bittle with BiBoard**.
   * IMU: the ICM42670 on the BiBoard V1 is tested. The MPU6050 on the V0 is supported in the code but not tested on a robot.
   * The stock P1S servos.
-* The **battery at the very front of the belly slot, connector pointing to the rear**. The
-  network was trained with this centre of mass; with the battery elsewhere the robot leans
-  differently.
+* The **battery turned by 180° compared with Petoi's assembly (connector to the front) and locked in the
+  first position counted from the back of the belly slot**. The network was trained with this centre of
+  mass; with the battery further forward, Bittle can roll over with R2. (Versions 1.0 and 1.1 had the battery
+  at the very front, connector to the rear. **Move it when you update.**)
 * A **PS4 DualShock 4** controller.
 * A USB-C cable and a computer with Python 3 and the Arduino IDE 2 (or `arduino-cli`).
 
@@ -127,8 +128,8 @@ The firmware never switches the servos off: they hold their pose until you switc
 
 ## Drive
 
-1. Switch Bittle on and set it on the floor. The battery must be charged (≥ 7.0 V) and sit with the
-   battery turned by 180° (connector to the front), locked in the first position counted from the back.
+1. Switch Bittle on and set it on the floor. The battery must be charged (≥ 7.0 V), turned by 180°
+   (connector to the front) and locked in the first position counted from the back.
 2. **Pair once:** hold **Share + PS** on the DualShock until the light bar flashes fast. Later,
    **PS** alone connects.
 3. **Options:** Bittle stands up and starts walking with the stick.
@@ -206,7 +207,7 @@ python -m bittle_rl_controller.train --config configs/bittle_step.yaml --run-nam
 modal run modal_train/train_modal.py --config configs/bittle_step.yaml --run-name my_walk
 ```
 
-`bittle_step.yaml` is the current version with higher steps, body height and balance, in the measured robot
+`bittle_step.yaml` is the current version 1.2 with higher steps, body height and balance, in the measured robot
 model. `bittle_crawl.yaml` is version 1.1 (body height) and `bittle_walk.yaml` version 1.0 (normal height only);
 both use the robot model of their release. Change settings in a copy, or on the command line, for example:
 

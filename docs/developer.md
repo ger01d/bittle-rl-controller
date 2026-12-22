@@ -16,7 +16,7 @@
 | `firmware/bittle_rl_dualshock/` | DualShock firmware (main variant) |
 | `firmware/bittle_rl_dev/` | developer firmware (USB / Bluetooth serial) |
 | `firmware/*/policy_core.h` | policy network, IK layer and observation builder (identical in both sketches) |
-| `pretrained/bittle_step/` | the policy in both firmwares (higher steps, body height, lean): params, config, model snapshot, export |
+| `pretrained/bittle_step/` | the 1.2 policy, in both firmwares (higher steps, body height, lean): params, config, model snapshot, export |
 | `pretrained/bittle_crawl/` | the 1.1 policy (with body height) |
 | `pretrained/bittle_walk/` | the 1.0 policy (normal height only) |
 | `tools/robot.py` | host tool for both firmwares (info, calibration, upload, runs, telemetry, servo speed test) |

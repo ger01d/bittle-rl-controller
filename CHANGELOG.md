@@ -1,16 +1,17 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — 2026-12-22
 
+* **When you update from 1.0 / 1.1, move the battery:** turn it by 180° (connector to the front) and lock it in the
+  first position counted from the back of the belly slot. Before, it sat at the very front, connector to the rear.
 * **Higher steps:** the R2 trigger lifts the paws up to 1.75 cm higher (front; rear 0.75 times), to step over
   cables and small edges. The forward speed range narrows to 0.03–0.08 m/s at full R2; no effect backward.
 * **Balance:** two new gait parameters let the policy shift the body forward/backward and sideways over the paws
-  (`model.ik_lean`, firmware `IK_LEAN`). New policy `pretrained/bittle_step` (43 inputs, 15 outputs), compiled
+  (`model.ik_lean`, firmware `IK_LEAN`). New released policy `pretrained/bittle_step` (43 inputs, 15 outputs), compiled
   into both firmwares; config `configs/bittle_step.yaml`.
 * **Measured robot model** in `model/bittle.xml`: 249 g, servo speed from a step test on Bittle (top speed
   ~1320°/s without load, model 1000°/s; kp 0.661, damping 0.01719, armature 5e-5), grip 0.58, centre of gravity
-  from the kitchen scale. **The battery has to be turned by 180° (connector to the front) and locked in the first
-  position counted from the back of the belly slot.**
+  from the kitchen scale with the battery in its new position.
   `configs/bittle_walk.yaml` sets the model of 1.0 / 1.1 again, so `bittle_walk` / `bittle_crawl` train as before.
 * The robot model has no explicit inertial any more: brax merges the battery body into the main body, and with an
   explicit inertial MuJoCo then drops the battery's mass (the training robot was 58 g too light). The centre of

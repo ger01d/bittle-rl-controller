@@ -1,5 +1,6 @@
-"""Run configuration. DEFAULTS is the version 1.0 baseline (pretrained/bittle_walk, trained with seed 1);
-configs/bittle_crawl.yaml adds the body height (pretrained/bittle_crawl, the released policy).
+"""Run configuration. DEFAULTS is the version 1.0 walk with the measured robot model of version 1.2
+(configs/bittle_walk.yaml sets the model of 1.0 / 1.1); configs/bittle_crawl.yaml adds the body height (version 1.1),
+configs/bittle_step.yaml is the released version 1.2 (pretrained/bittle_step).
 
 A config is a nested dict:
     reward     -- reward weights (env.BittleEnv)
