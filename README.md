@@ -11,12 +11,9 @@ driven with a PS4 DualShock 4. A small neural network runs on Bittle's own BiBoa
 * **higher steps:** the R2 trigger lifts the paws higher, to step over cables and small edges;
 * no PC needed while it walks.
 
-| On the robot (DualShock) | In the simulation (same policy) |
-|:---:|:---:|
-| <img src="docs/media/bittle-rl-controller.gif" alt="Bittle walking with the DualShock" width="400"> | <img src="docs/media/bittle-sim.gif" alt="The same policy in the MuJoCo simulation: 0.20 m/s forward, curves, backward" width="400"> |
+<img src="docs/media/bittle-rl-controller.gif" alt="Bittle walking with the DualShock" width="400">
 
-*Simulation: 0.20 m/s forward, curves left and right at 0.15 m/s, then backward 0.10 m/s straight and in a curve.
-Both show version 1.0.*
+*On the robot, driven with the DualShock (version 1.0).*
 
 **New in 1.2: higher steps and a measured robot model.** Pull R2 and Bittle lifts its
 paws higher. The policy also learned to shift its body over the paws to keep its balance on three legs. It was
@@ -30,9 +27,7 @@ with R2.
 *Simulation of version 1.2. Top left: forward 0.20 m/s, curves, backward. Top right: crawling with L2.
 Bottom: higher steps with R2, from the side and from the front.*
 
-**New in 1.1: crawling.** Pull L2 and Bittle ducks, to get under obstacles. The height follows the trigger:
-
-<img src="docs/media/bittle-crawl-sim.gif" alt="Simulation: the body goes down and up with the L2 trigger while Bittle walks" width="400">
+**New in 1.1: crawling.** Pull L2 and Bittle ducks, to get under obstacles. The height follows the trigger.
 
 The network was trained in simulation (MuJoCo / Brax) with reinforcement learning. It doesn't
 move the joints directly: it steers a classic inverse-kinematics gait. That keeps the walk clean
