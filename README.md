@@ -13,7 +13,7 @@ driven with a PS4 DualShock 4. A small neural network runs on Bittle's own BiBoa
 
 <img src="docs/media/bittle-rl-controller.webp" alt="Bittle walking with the DualShock" width="800">
 
-*On the robot, driven with the DualShock (version 1.0).*
+*Bittle driven with the DualShock (version 1.2).*
 
 **New in 1.2: higher steps and a measured robot model.** Pull R2 and Bittle lifts its
 paws higher. The policy also learned to shift its body over the paws to keep its balance on three legs. It was
@@ -22,9 +22,13 @@ in as it was weighed: turned by 180° compared with Petoi's assembly (connector 
 first position counted from the back of the belly slot.** With the weight further forward, Bittle can roll over
 with R2.
 
+<img src="docs/media/bittle-features-robot.webp" alt="The real Bittle in four views: walking and curves from above; crawling with L2; higher steps with R2 from the side; front view" width="800">
+
+*On the robot. Top: walking and curves; crawling with L2. Bottom: higher steps with R2; from the front.*
+
 <img src="docs/media/bittle-features-sim.webp" alt="Simulation in four views: walking forward, in curves and backward; crawling with L2; higher steps with R2 from the side and from the front" width="800">
 
-*Simulation of version 1.2. Top left: forward 0.20 m/s, curves, backward. Top right: crawling with L2.
+*In the simulation, with the same policy. Top left: forward 0.20 m/s, curves, backward. Top right: crawling with L2.
 Bottom: higher steps with R2, from the side and from the front.*
 
 **New in 1.1: crawling.** Pull L2 and Bittle ducks, to get under obstacles. The height follows the trigger.
