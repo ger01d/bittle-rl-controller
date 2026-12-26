@@ -50,6 +50,12 @@ def _rigid_model_keys(cfg, ref):
             assert val == same.get(key, 0.0), key
 
 
+def _brax_noise(cfg, ref):
+    """network.state_dependent_std: added after the released runs, which used brax's network = True."""
+    assert ref["network"]["state_dependent_std"] is True
+    cfg["network"].setdefault("state_dependent_std", True)
+
+
 def test_pretrained_config_is_the_baseline():
     cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_walk", "config.json")))
     ref = config.build(os.path.join(ROOT, "configs", "bittle_walk.yaml"), ["ppo.seed=1"])
@@ -58,6 +64,7 @@ def test_pretrained_config_is_the_baseline():
             cfg["command"].setdefault(key, val)
     assert ref["command"]["drop_max_cm"] == ref["command"]["lift_max_cm"] == 0.0
     _rigid_model_keys(cfg, ref)
+    _brax_noise(cfg, ref)
     for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
         assert cfg[key] == ref[key], key
 
@@ -70,6 +77,7 @@ def test_pretrained_crawl_config_matches_the_yaml():
             cfg["command"].setdefault(key, val)
     assert ref["command"]["lift_max_cm"] == 0.0
     _rigid_model_keys(cfg, ref)
+    _brax_noise(cfg, ref)
     for key in ("reward", "command", "model", "ppo", "network", "symmetry"):
         assert cfg[key] == ref[key], key
 
@@ -77,5 +85,6 @@ def test_pretrained_crawl_config_matches_the_yaml():
 def test_pretrained_step_config_matches_the_yaml():
     cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_step", "config.json")))
     ref = config.build(os.path.join(ROOT, "configs", "bittle_step.yaml"))
+    _brax_noise(cfg, ref)
     for key in ("reward", "command", "model", "ppo", "network", "symmetry", "early_stop"):
         assert cfg[key] == ref[key], key

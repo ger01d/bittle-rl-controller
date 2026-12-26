@@ -58,9 +58,38 @@ def _versions():
     return out
 
 
+def _fixed_std_policy(layers, activation, obs_size, act_size, preprocess):
+    """Policy network with one learned noise parameter per action ("std_param") instead of act_size extra outputs.
+    It returns [means, noise parameters] like brax's own policy MLP, so the tanh-normal distribution, the PPO loss
+    and the symmetry loss work unchanged. Parameter 0 = the noise brax's policy starts with (softplus(0) + 0.001)."""
+    import flax.linen as nn
+    import jax
+    import jax.numpy as jp
+    from brax.training import networks as brax_networks
+
+    class Policy(nn.Module):
+        @nn.compact
+        def __call__(self, x):
+            for k, width in enumerate((*layers, act_size)):          # layer names as in brax's MLP (export.py)
+                x = nn.Dense(width, name=f"hidden_{k}", kernel_init=jax.nn.initializers.lecun_uniform())(x)
+                if k < len(layers):
+                    x = activation(x)
+            std = self.param("std_param", nn.initializers.zeros, (act_size,))
+            return jp.concatenate([x, jp.broadcast_to(std, x.shape)], axis=-1)
+
+    module = Policy()
+    size = obs_size["state"]
+    size = size if isinstance(size, int) else size[-1]
+
+    def apply(processor_params, params, obs):
+        return module.apply(params, preprocess(obs["state"], brax_networks.normalizer_select(processor_params, "state")))
+    return brax_networks.FeedForwardNetwork(init=lambda key: module.init(key, jp.zeros((1, size))), apply=apply)
+
+
 def make_network_factory(net_cfg):
     """Policy / value MLPs (policy sees obs['state'], value sees obs['privileged_state'])."""
     import flax.linen as nn
+    from brax.training import types
     from brax.training.agents.ppo import networks as ppo_networks
 
     activations = {"leaky_relu": nn.leaky_relu, "swish": nn.swish, "relu": nn.relu, "tanh": nn.tanh}
@@ -70,7 +99,7 @@ def make_network_factory(net_cfg):
         kwargs = {}
         if preprocess_observations_fn is not None:
             kwargs["preprocess_observations_fn"] = preprocess_observations_fn
-        return ppo_networks.make_ppo_networks(
+        nets = ppo_networks.make_ppo_networks(
             obs_size, act_size,
             policy_hidden_layer_sizes=tuple(net_cfg["policy_layers"]),
             value_hidden_layer_sizes=tuple(net_cfg["value_layers"]),
@@ -78,6 +107,11 @@ def make_network_factory(net_cfg):
             activation=act_fn,
             **kwargs,
         )
+        if net_cfg.get("state_dependent_std", True):      # runs before this setting: True
+            return nets
+        preprocess = preprocess_observations_fn or types.identity_observation_preprocessor
+        return nets.replace(policy_network=_fixed_std_policy(tuple(net_cfg["policy_layers"]), act_fn, obs_size, act_size,
+                                                             preprocess))
 
     return factory
 

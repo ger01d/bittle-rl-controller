@@ -61,6 +61,14 @@ python tools/ckpt_scan.py runs/my_walk_s0 runs/my_walk_s1 --from 50
 python tools/ckpt_scan.py runs/my_walk_s0 --from 50 --cmds 0.10:0:0,0.10:0:2,0.15:2.5:2     # speed:curvature:drop [cm]
 ```
 
+### Smaller policy
+
+`configs/bittle_step_32_16.yaml` trains `bittle_step` with two hidden layers (32, 16) and 15 policy outputs instead
+of 30 (`network.state_dependent_std: false`). By default brax's policy also outputs how much each action is varied
+while training; here that is one learned number per action, which stays in `params.pkl`. `export.py` fills the
+unused half of the last layer with zeros, so `policy.bin` works in the developer firmware as it is. The header
+needs a firmware change for a policy with fewer than four layers (`loadCompiledPolicy` lists four).
+
 ### Body height (crawling)
 
 `command.drop_max_cm` turns the height command on (2.0 in `configs/bittle_crawl.yaml`, 0 = off).

@@ -126,9 +126,14 @@ def build_pack(run_dir, ckpt=None):
         print(f"WARNING: trained curvature {c['curv_max']} > firmware clamp {fm.CMD_CURV_MAX}")
 
     policy = brax_model.load_params(params_path)[1]["params"]
-    names = sorted(policy, key=lambda k: int(k.split("_")[1]))
+    names = sorted((n for n in policy if n.startswith("hidden_")), key=lambda k: int(k.split("_")[1]))
     layers = [(np.asarray(policy[n]["kernel"], np.float32), np.asarray(policy[n]["bias"], np.float32))
               for n in names]
+    if not cfg["network"].get("state_dependent_std", True):
+        # The policy has only the action outputs. The firmware expects brax's layout, twice as many with the second
+        # half unused: fill it with zeros.
+        w, b = layers[-1]
+        layers[-1] = (np.concatenate([w, np.zeros_like(w)], axis=1), np.concatenate([b, np.zeros_like(b)]))
     for (w0, _), (w1, _) in zip(layers, layers[1:]):
         assert w0.shape[1] == w1.shape[0], "layer sizes do not chain"
 

@@ -144,6 +144,9 @@ DEFAULTS = {
         "policy_layers": [128, 64, 32],
         "value_layers": [128, 64, 32],
         "activation": "leaky_relu",
+        "state_dependent_std": True,   # exploration noise per action while training: True = second half of the policy
+                                       # outputs (brax's default); False = one learned number per action, the same in
+                                       # every state (standard PPO): the policy has only the action outputs
     },
     "symmetry": {
         "weight": 4.0,                 # mirror-symmetry loss (symmetry.py); 0 = off

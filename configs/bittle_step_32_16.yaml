@@ -1,0 +1,9 @@
+# bittle_step with a small policy: two hidden layers (32, 16) and only the 15 action outputs. The exploration noise
+# is one learned number per action (standard PPO) instead of 15 more outputs. The critic stays large: it runs only
+# in training. A copy of bittle_step in a network of this size walks as well in the simulation; this config tests
+# whether it also learns that from scratch. Train two seeds: --set ppo.seed=1 and --set ppo.seed=2
+extends: bittle_step.yaml
+description: "bittle_step_32_16: bittle_step with a small policy (32-16, 15 outputs)"
+network:
+  policy_layers: [32, 16]
+  state_dependent_std: false
