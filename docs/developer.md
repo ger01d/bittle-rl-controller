@@ -17,6 +17,7 @@
 | `firmware/bittle_rl_dev/` | developer firmware (USB / Bluetooth serial) |
 | `firmware/*/policy_core.h` | policy network, IK layer and observation builder (identical in both sketches) |
 | `pretrained/bittle_step/` | the 1.2 policy, in both firmwares (higher steps, body height, lean): params, config, model snapshot, export |
+| `pretrained/bittle_step_64_48_32/` | small policy with the same functions as `bittle_step`; tested only in simulation so far |
 | `pretrained/bittle_crawl/` | the 1.1 policy (with body height) |
 | `pretrained/bittle_walk/` | the 1.0 policy (normal height only) |
 | `tools/robot.py` | host tool for both firmwares (info, calibration, upload, runs, telemetry, servo speed test) |
@@ -68,6 +69,20 @@ of 30 (`network.state_dependent_std: false`). By default brax's policy also outp
 while training; here that is one learned number per action, which stays in `params.pkl`. `export.py` fills the
 unused half of the last layer with zeros, so `policy.bin` works in the developer firmware as it is. The header
 needs a firmware change for a policy with fewer than four layers (`loadCompiledPolicy` lists four).
+
+`pretrained/bittle_step_64_48_32` is a trained small policy (hidden layers 64, 48, 32; 7,999 instead of 16,958
+numbers; config `configs/bittle_step_64_48_32.yaml`, seed 4, trained from scratch). It has four layers and runs in both
+firmwares without a change. **It is tested only in simulation so far, not on a robot.** The compiled-in policy is still
+`bittle_step`. To try it with the DualShock, export its header into the sketch and flash:
+
+```bash
+python -m bittle_rl_controller.export --run pretrained/bittle_step_64_48_32 --shoulder-max 75 --cmd-vx-back-max 0.10 \
+    --header firmware/bittle_rl_dualshock/policy_weights.h
+```
+
+`git checkout firmware/bittle_rl_dualshock/policy_weights.h` brings `bittle_step` back. Send `X` after flashing: it shows
+the self-test and `infer_us`, the computing time of the network. The `policy.bin` (37.0 kB) also fits the upload store of
+the developer firmware, without flashing.
 
 ### Body height (crawling)
 

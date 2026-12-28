@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* **Small policy** `pretrained/bittle_step_64_48_32` (hidden layers 64, 48, 32; 7,999 instead of 16,958 numbers) with the
+  functions of `bittle_step`; tested only in simulation so far. The firmwares still compile in `bittle_step`. Config
+  `configs/bittle_step_64_48_32.yaml`.
+* New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
+  15 more policy outputs (`configs/bittle_step_32_16.yaml`).
+
 ## 1.2.0 — 2026-12-22
 
 * **When you update from 1.0 / 1.1, move the battery:** turn it by 180° (connector to the front) and lock it in the

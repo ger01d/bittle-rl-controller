@@ -28,6 +28,14 @@ def normalizer():
     return running_statistics.init_state({k: specs.Array((n,), np.float32) for k, n in OBS.items()})
 
 
+def firmware_selftest(blob, exe):
+    subprocess.run(["g++", "-O2", "-std=c++17", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY", "-DIK_LEAN=2",
+                    "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-o", exe,
+                    os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
+    out = subprocess.run([exe, "selftest", str(blob)], capture_output=True, text=True, check=True).stdout.split()
+    assert out[0] == "OK" and float(out[2]) < 1e-5, out
+
+
 def test_noise_is_a_parameter_not_an_output(nets):
     _, net = nets
     params = net.policy_network.init(jax.random.PRNGKey(0))
@@ -72,8 +80,22 @@ def test_export_runs_in_the_firmware(nets, tmp_path):
     blob, exe = tmp_path / "policy.bin", str(tmp_path / "fw_harness")
     blob.write_bytes(export.pack_bin(pack))
     assert blob.stat().st_size < export.FIRMWARE_BLOB_MAX / 4
-    subprocess.run(["g++", "-O2", "-std=c++17", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY", "-DIK_LEAN=2",
-                    "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-o", exe,
-                    os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
-    out = subprocess.run([exe, "selftest", str(blob)], capture_output=True, text=True, check=True).stdout.split()
-    assert out[0] == "OK" and float(out[2]) < 1e-5, out
+    firmware_selftest(blob, exe)
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+def test_pretrained_small_policy(tmp_path):
+    """pretrained/bittle_step_64_48_32: policy.bin holds the trained weights, and the firmware computes the same."""
+    from bittle_rl_controller import export
+    run = os.path.join(ROOT, "pretrained", "bittle_step_64_48_32")
+    pack, _ = export.build_pack(run)
+    assert (pack.obs_size, pack.act_size) == (43, 15)
+    assert [w.shape for w, _ in pack.layers] == [(43, 64), (64, 48), (48, 32), (32, 30)]     # four layers, as the firmware lists
+    assert not pack.layers[-1][0][:, 15:].any() and not pack.layers[-1][1][15:].any()        # unused half: zeros
+    npz = np.load(os.path.join(run, "export", "policy.npz"))
+    for k, (w, b) in enumerate(pack.layers):
+        np.testing.assert_array_equal(npz[f"hidden_{k}_kernel"], w)
+        np.testing.assert_array_equal(npz[f"hidden_{k}_bias"], b)
+    blob = os.path.join(run, "export", "policy.bin")
+    assert os.path.getsize(blob) < export.FIRMWARE_BLOB_MAX                                  # fits the upload store
+    firmware_selftest(blob, str(tmp_path / "fw_harness"))

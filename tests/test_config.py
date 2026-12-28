@@ -88,3 +88,11 @@ def test_pretrained_step_config_matches_the_yaml():
     _brax_noise(cfg, ref)
     for key in ("reward", "command", "model", "ppo", "network", "symmetry", "early_stop"):
         assert cfg[key] == ref[key], key
+
+
+def test_pretrained_small_step_config_matches_the_yaml():
+    cfg = json.load(open(os.path.join(ROOT, "pretrained", "bittle_step_64_48_32", "config.json")))
+    ref = config.build(os.path.join(ROOT, "configs", "bittle_step_64_48_32.yaml"))
+    for key in ("reward", "command", "model", "ppo", "network", "symmetry", "early_stop"):
+        assert cfg[key] == ref[key], key
+    assert (cfg["network"]["policy_layers"], cfg["ppo"]["seed"]) == ([64, 48, 32], 4)
