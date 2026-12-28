@@ -183,7 +183,9 @@ def test_no_slope_too_slippery_to_stand_on():
 def test_changing_grip_servos_and_sensor(tmp_path):
     """The policy gets the disturbed tilt, the critic the true one; grip and servo strength change with the episode."""
     from brax.envs.wrappers import training
-    env = _env(tmp_path, _cfg("bittle_rough_hard"))
+    cfg = _cfg("bittle_rough_hard", servo_strength_rand=0.15, tilt_bias_deg=1.5, tilt_noise_deg=0.3, gyro_noise=0.05)
+    cfg["terrain"]["grip"] = [0.3, 0.8]
+    env = _env(tmp_path, cfg)
     w = training.wrap(env, episode_length=5, action_repeat=1)
     s, step, strength, grip = w.reset(jax.random.split(jax.random.PRNGKey(0), 16)), jax.jit(w.step), [], []
     sizes = env.observation_size

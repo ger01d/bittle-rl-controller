@@ -1,15 +1,9 @@
-# Harder than bittle_rough_50hz: slopes up to 20 degrees, ground up to 2 cm rough, slippery to grippy, and small errors a
-# real Bittle has: weaker or stronger servos (battery), a tilt sensor that is a little off. 50 control steps per second.
+# Harder ground than bittle_rough_50hz: slopes up to 20 degrees and ground up to 2 cm rough. It gets harder for every
+# simulated Bittle as it gets further (terrain.curriculum). Grip, servos and sensor are the same for all of them.
 extends: bittle_rough_50hz.yaml
-description: "bittle_rough_hard: slopes 20 degrees, ground 2 cm, changing grip, 50 Hz"
-model:
-  servo_strength_rand: 0.15
-  tilt_bias_deg: 1.5
-  tilt_noise_deg: 0.3
-  gyro_noise: 0.05
+description: "bittle_rough_hard: slopes 20 degrees, ground 2 cm, 50 Hz"
 terrain:
   slope_max_deg: 20.0
   bump_max_cm: 2.0
-  grip: [0.3, 0.8]                # measured on Bittle: 0.58
 network:
   state_dependent_std: false      # 12 policy outputs, as the first runs of bittle_rough_50hz

@@ -229,7 +229,7 @@ slopes 86 % instead of 65 %. On flat ground it rolls a little more (3.3° instea
   | 8–11 | phase shift per leg | ±10 % of a cycle |
 
 * **Dead time** 8 ms instead of 40: an estimated 5 ms in the servo and about 3 ms for computing and the servo pulse.
-* `bittle_rough_hard` also changes from episode to episode: grip 0.3–0.8 (`terrain.grip`), servo strength ±15 %, tilt error
+* Off in all configs so far, new for every episode if set: grip 0.3–0.8 (`terrain.grip`), servo strength ±15 %, tilt error
   ±1.5° and sensor noise (`model.servo_strength_rand`, `tilt_bias_deg`, `tilt_noise_deg`, `gyro_noise`).
 * The body may roll on a side slope: anything between level and parallel to the ground costs nothing.
 
