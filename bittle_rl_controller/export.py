@@ -42,7 +42,7 @@ ROOT = os.path.dirname(PKG_DIR)
 DEFAULT_HEADER = os.path.join(ROOT, "firmware", "bittle_rl_dualshock", "policy_weights.h")
 MAGIC, VERSION = b"BRLP", 2
 NAME_LEN = 32
-FIRMWARE_BLOB_MAX = 69632      # POLICY_BLOB_MAX in bittle_rl_dev.ino
+FIRMWARE_BLOB_MAX = 0x20000    # POLICY_SLOT_BYTES in firmware/*/policy_store.h
 TEST_STEPS = (0, 50, 125, 249)
 FIRMWARE_OBS_SIZES = (39, 40, 41)  # 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm); + model.ik_lean
 
@@ -381,8 +381,8 @@ def main(argv=None):
 
     blob = pack_bin(pack)
     if len(blob) > FIRMWARE_BLOB_MAX:
-        msg = (f"policy.bin is {len(blob):,} bytes; the dev firmware's upload store holds "
-               f"{FIRMWARE_BLOB_MAX:,} (POLICY_BLOB_MAX in bittle_rl_dev.ino)")
+        msg = (f"policy.bin is {len(blob):,} bytes; an upload slot of the firmware holds "
+               f"{FIRMWARE_BLOB_MAX:,} (POLICY_SLOT_BYTES in policy_store.h)")
         if args.no_header:
             raise SystemExit(msg)
         print(f"WARNING: {msg}: only the compiled-in header works for this policy")

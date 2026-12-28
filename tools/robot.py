@@ -2,7 +2,8 @@
 """Talk to the Bittle RL firmware over USB or Bluetooth.
 
     python tools/robot.py [--port /dev/ttyACM0 | --bt] info
-    python tools/robot.py [...] upload --run runs/my_walk           # developer firmware: policy.bin -> robot flash
+    python tools/robot.py [...] upload --run runs/my_walk             # policy.bin -> robot flash (both firmwares)
+    python tools/robot.py [...] builtin                               # back to the compiled-in policy
     python tools/robot.py [...] imu [--seconds 30]                    # live IMU obs sign check
     python tools/robot.py [...] jointtest [--dof 9 13] [--amp 20] [--read]   # robot LIFTED: slow single-joint
                                                                     # moves, --read: measured vs commanded
@@ -178,12 +179,15 @@ def cmd_upload(robot, args):
 
 
 def upload_blob(robot, blob, path):
-    """`U` upload of a policy.bin (developer firmware).
+    """`U` upload of a policy.bin (both firmwares, USB or Bluetooth).
     Returns the robot's final DONE/ERR line."""
     crc = zlib.crc32(blob)
     print(f"Uploading {path} ({len(blob):,} bytes, crc {crc:08x})")
     robot.send(f"U {len(blob)} {crc:08x}\n")
-    chunk = int(robot.wait_for("READY", 3.0).split()[1])
+    first = robot.wait_for(("READY", "ERR"), 3.0)
+    if first.startswith("ERR"):
+        raise SystemExit(f"robot: {first}")
+    chunk = int(first.split()[1])
     t0 = time.time()
     for off in range(0, len(blob), chunk):
         robot.send(blob[off:off + chunk])
@@ -199,6 +203,13 @@ def upload_blob(robot, blob, path):
         final = robot.wait_for("", 5.0)
     print(f"  {final}   ({time.time() - t0:.1f} s)")
     return final
+
+
+def cmd_builtin(robot, _args=None):
+    """Back to the policy that is compiled into the firmware."""
+    robot.send("R\n")
+    print(f"  {robot.wait_for('DONE', 3.0)}")
+    return cmd_info(robot)
 
 
 def cmd_imu(robot, args):
@@ -570,8 +581,9 @@ def main():
     p.add_argument("--bt-mac", help="Bluetooth MAC instead of looking up 'BittleRLCtrl'")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info")
-    up = sub.add_parser("upload")
+    up = sub.add_parser("upload", help="send a trained policy to the robot (kept after power-off)")
     up.add_argument("--run", required=True)
+    sub.add_parser("builtin", help="back to the policy compiled into the firmware")
     imu = sub.add_parser("imu")
     imu.add_argument("--seconds", type=float, default=60)
     cal = sub.add_parser("calib")
@@ -630,7 +642,7 @@ def main():
 
     robot = open_robot(args)
     try:
-        {"info": cmd_info, "upload": cmd_upload, "imu": cmd_imu, "run": cmd_run,
+        {"info": cmd_info, "upload": cmd_upload, "builtin": cmd_builtin, "imu": cmd_imu, "run": cmd_run,
          "calib": cmd_calib, "jointtest": cmd_jointtest, "imucal": cmd_imucal,
          "servospeed": cmd_servospeed, "pad": cmd_pad, "drive": cmd_drive}[args.cmd](robot, args)
     finally:

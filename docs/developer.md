@@ -16,6 +16,8 @@
 | `firmware/bittle_rl_dualshock/` | DualShock firmware (main variant) |
 | `firmware/bittle_rl_dev/` | developer firmware (USB / Bluetooth serial) |
 | `firmware/*/policy_core.h` | policy network, IK layer and observation builder (identical in both sketches) |
+| `firmware/*/policy_store.h`, `partitions.csv` | uploaded policies in flash (identical in both sketches) |
+| `firmware/bittle_rl_dualshock/bt_serial.h` | Bluetooth serial port next to the gamepad |
 | `pretrained/bittle_step/` | the 1.2 policy, in both firmwares (higher steps, body height, lean): params, config, model snapshot, export |
 | `pretrained/bittle_step_64_48_32/` | small policy with the same functions as `bittle_step`; tested only in simulation so far |
 | `pretrained/bittle_crawl/` | the 1.1 policy (with body height) |
@@ -73,16 +75,8 @@ needs a firmware change for a policy with fewer than four layers (`loadCompiledP
 `pretrained/bittle_step_64_48_32` is a trained small policy (hidden layers 64, 48, 32; 7,999 instead of 16,958
 numbers; config `configs/bittle_step_64_48_32.yaml`, seed 4, trained from scratch). It has four layers and runs in both
 firmwares without a change. **It is tested only in simulation so far, not on a robot.** The compiled-in policy is still
-`bittle_step`. To try it with the DualShock, export its header into the sketch and flash:
-
-```bash
-python -m bittle_rl_controller.export --run pretrained/bittle_step_64_48_32 --shoulder-max 75 --cmd-vx-back-max 0.10 \
-    --header firmware/bittle_rl_dualshock/policy_weights.h
-```
-
-`git checkout firmware/bittle_rl_dualshock/policy_weights.h` brings `bittle_step` back. Send `X` after flashing: it shows
-the self-test and `infer_us`, the computing time of the network. The `policy.bin` (37.0 kB) also fits the upload store of
-the developer firmware, without flashing.
+`bittle_step`. To try it, [upload it](#upload-a-policy-without-flashing); `infer_us` in the answer is the computing time
+of the network.
 
 ### Body height (crawling)
 
@@ -120,23 +114,35 @@ python -m bittle_rl_controller.export --run pretrained/bittle_crawl --cmd-vx-bac
     --header firmware/bittle_rl_dualshock/policy_weights.h      # or firmware/bittle_rl_dev/policy_weights.h
 ```
 
-`bittle_step`'s `policy.bin` (70.9 kB) is larger than the developer firmware's upload store (69.6 kB): it works
-compiled in, not uploaded.
+### Upload a policy without flashing
 
-The DualShock firmware takes only the compiled-in policy. The Bluetooth gamepad stack needs the
-RAM that the upload buffer would use.
+Works with both firmwares, over Bluetooth or USB. Flash the firmware once over USB (it also sets up the flash area for
+uploads), then:
+
+```bash
+python tools/robot.py --bt upload --run pretrained/bittle_step_64_48_32
+python tools/robot.py --bt builtin                    # back to the compiled-in policy
+```
+
+* It takes a few seconds and ends with `SELFTEST ... PASS`. Bittle must not be walking. The policy stays after power-off.
+* For your own run, write its `policy.bin` first: `python -m bittle_rl_controller.export --run runs/my_walk --no-header`.
+* **Pair once:** switch Bittle on, leave the gamepad off (Bittle is visible only without one) and pair with
+  `BittleRLCtrl`. Linux: `--bt`. Windows: `--bt-mac AA:BB:CC:DD:EE:FF`, or the COM port that Windows creates (`--port COM5`).
+  macOS: `--port /dev/cu.BittleRLCtrl`. Without `--bt` the tool uses USB. The tool needs only `pip install pyserial`.
+* Changed from one firmware to the other? Remove `BittleRLCtrl` from the computer's Bluetooth list and pair again: the two
+  firmwares keep their pairings separately.
+* Anyone nearby can pair with Bittle and send commands, as with Petoi's firmware. A byte that arrives while it walks stops it.
+* A broken or wrong upload changes nothing: the new policy goes into a second slot and is used only after its checksum
+  and self-test passed.
+* After you flash another build of the firmware, Bittle starts with the policy compiled into that build.
+
+Tested: the store on a simulated flash (`tests/test_policy_store.py`) and on an emulated ESP32 (Espressif's QEMU), and the
+Bluetooth part of the DualShock firmware with the original BTstack and Bluepad32 sources on a simulated radio link.
+**Not yet tested on a robot.**
 
 ### Developer firmware
 
 * Listens on USB (921600 baud) and on Bluetooth serial (device name `BittleRLCtrl`).
-* Policies can be uploaded without reflashing; they are stored in LittleFS and survive a reboot:
-
-  ```bash
-  python -m bittle_rl_controller.export --run runs/my_walk --no-header
-  python tools/robot.py upload --run runs/my_walk            # or --bt
-  python tools/robot.py info                                 # SELFTEST ... PASS
-  ```
-
 * Runs with telemetry (CSV): the robot ramps into the stance, then walks the command program.
   **Ctrl-C, or any byte sent to the robot, stops it.**
 
@@ -152,7 +158,9 @@ RAM that the upload buffer would use.
 | Command | Effect |
 |---|---|
 | `?` | info: policy, IMU, battery, calibration offsets |
-| `X` | policy self-test |
+| `X` | policy self-test, computing time |
+| `U <size> <crc32>` | upload a policy (use `tools/robot.py upload`) |
+| `R` | back to the compiled-in policy |
 | `c` | calibration pose (all joints 0°, smooth ramp) |
 | `C <dof> <deg>` | change one joint's zero offset by `deg` (relative) |
 | `K` | save the calibration offsets (NVS, kept across firmware changes) |

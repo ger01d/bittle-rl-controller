@@ -17,6 +17,7 @@ class FakeFirmware(threading.Thread):
     def __init__(self, fd):
         super().__init__(daemon=True)
         self.fd, self.received, self.stop = fd, b"", False
+        self.refuse = False
         self.quat = "1.0 0.0 0.0 0.0"            # upright; tests may set an upside-down one
 
     def w(self, text):
@@ -38,6 +39,10 @@ class FakeFirmware(threading.Thread):
                 self.w("POLICY fake source=flash\nIMU ICM42670\n")
             elif line == "X":
                 self.w("SELFTEST fake n=4 max_err=1.0e-07 infer_us=900 PASS\n")
+            elif line == "R":
+                self.w("DONE fake (compiled-in)\n")
+            elif line.startswith("U ") and self.refuse:
+                self.w("ERR policy larger than 128 kB\n")
             elif line.startswith("U "):
                 size, crc = int(line.split()[1]), int(line.split()[2], 16)
                 self.w("READY 256\n")
@@ -106,6 +111,20 @@ def test_upload_roundtrip(robot, tmp_path):
     a.run = str(run)
     assert robot_tool.cmd_upload(r, a)
     assert fake.received == blob
+
+
+def test_upload_refused_by_the_robot(robot):
+    r, fake = robot
+    fake.refuse = True
+    t0 = time.time()
+    with pytest.raises(SystemExit, match="larger than 128 kB"):      # its reason, at once instead of a timeout
+        robot_tool.upload_blob(r, bytes(300), "x")
+    assert time.time() - t0 < 2
+
+
+def test_back_to_the_compiled_in_policy(robot):
+    r, _ = robot
+    assert robot_tool.cmd_builtin(r)
 
 
 def test_run_records_telemetry(robot, tmp_path):

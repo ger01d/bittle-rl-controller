@@ -17,6 +17,7 @@
 #include "policy_weights.h"
 #include <LittleFS.h>
 #include "policy_core.h"
+#include "policy_store.h"
 #include "servo_step.h"
 #include "imu_filter.h"
 #ifdef POLICY_IK
@@ -90,17 +91,13 @@ unsigned long lastCommandTime = 0;
 
 // ============================================================
 // Policy configuration (runtime): network + every constant of the observation/actuator
-// model, taken from the trained run by bittle_rl_controller/export.py. Filled at boot from
-// /policy.bin (LittleFS, uploaded with the `U` command over USB or Bluetooth) or, if that
-// is missing/invalid, from the compiled-in policy_weights.h. Python reference of all math
+// model, taken from the trained run by bittle_rl_controller/export.py. Compiled in (policy_weights.h) or
+// uploaded over USB / Bluetooth with the `U` command (policy_store.h). Python reference of all math
 // below: bittle_rl_controller/firmware_model.py (tests/test_export.py checks it against the sim).
 // ============================================================
 static const int SERVO_MAP[8] = {8, 12, 9, 13, 11, 15, 10, 14};
 PolicyCfg pol;                     // active policy (types and math: policy_core.h)
-// Uploaded policy image. Static (reserved at link time) instead of malloc: the heap is
-// fragmented after boot (131 KB free, but no contiguous 60 KB block -> "out of memory").
-#define POLICY_BLOB_MAX 69632   // 68 KB: IK policies with phase shifts (37 obs) need ~66 KB; 80 KB overflows DRAM
-static uint8_t polStore[POLICY_BLOB_MAX];
+PolicyStore policyStore;           // uploaded policies in flash (policy_store.h)
 static_assert(POLICY_OBS_SIZE == PC_OBS && POLICY_ACT_SIZE == PC_NOUT, "policy header != firmware core");
 static_assert(POLICY_FORMAT_VERSION == 2, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
 
@@ -135,29 +132,6 @@ void loadCompiledPolicy() {
   pol.kp = POL_SIM_KP; pol.forceRange = POL_SIM_FORCERANGE; pol.damping = POL_SIM_DAMPING;
   pol.frictionLoss = POL_SIM_FRICTIONLOSS; pol.dt = POL_SIM_DT; pol.nFrames = POL_SIM_NFRAMES;
   pol.nTest = POLICY_N_TEST; pol.testObs = TEST_OBS; pol.testAct = TEST_ACT;
-}
-
-// Load /policy.bin from LittleFS into the heap and make it active. Keeps the current policy
-// on any error. Returns an error string or nullptr.
-const char *loadPolicyFromFS(const char *path = "/policy.bin") {
-  // Loads into the static polStore. If the active policy lives there too and the new file
-  // turns out invalid, the store is already overwritten -> fall back to the compiled-in policy.
-  File f = LittleFS.open(path, "r");
-  if (!f) return "no policy file";
-  size_t len = f.size();
-  if (len > POLICY_BLOB_MAX) { f.close(); return "policy larger than POLICY_BLOB_MAX"; }
-  bool wasFromFlash = pol.fromFlash;
-  size_t got = f.read(polStore, len);
-  f.close();
-  const char *err = (got != len) ? "read error" : nullptr;
-  PolicyCfg cand;
-  if (!err) err = parsePolicyBlob(polStore, len, cand);
-  if (err) {
-    if (wasFromFlash) loadCompiledPolicy();   // the old image in polStore is gone
-    return err;
-  }
-  pol = cand;
-  return nullptr;
 }
 
 SimActuator simActuator(&pol);     // load-free actuator model -> obs[14:22] (policy_core.h)
@@ -999,7 +973,7 @@ void processSerialFrom(Stream &port) {
       // Info: active policy + IMU type + heap, then one IMU line (as before)
       if (port.available() && port.peek() == '\n') port.read();
       port.printf("POLICY %s source=%s layers=%d obs=%d act=%d kp=%.3f force=%.3f damp=%.4f I0=%.2e jvmax=%.2f\n",
-                  pol.name, pol.fromFlash ? "flash" : "compiled", pol.nLayers, POLICY_OBS_SIZE,
+                  pol.name, pol.fromFlash ? "uploaded" : "compiled", pol.nLayers, POLICY_OBS_SIZE,
                   POLICY_ACT_SIZE, pol.kp, pol.forceRange, pol.damping, pol.inertia[0], pol.jointVelMax);
       port.printf("IMU %s  heap_free=%u  fw=%s %s\n", imuType == IMU_MPU6050 ? "MPU6050" : "ICM42670",
                   (unsigned)ESP.getFreeHeap(), __DATE__, __TIME__);
@@ -1445,73 +1419,58 @@ void processSerialFrom(Stream &port) {
     }
 
     case 'U': {
-      // Policy upload: "U <size> <crc32 hex>\n", then <size> raw bytes in chunks of <= 256,
-      // each answered with "OK <total>". Written to /policy.tmp, CRC-checked, parsed, then
-      // renamed to /policy.bin and activated. Any error keeps the current policy.
+      // Upload over USB or Bluetooth: "U <size> <crc32 hex>\n", then the bytes (receiveUpload). The first four
+      // tell what it is: a policy (BRLP -> policy_store.h) or a trajectory (BRLT -> /traj.bin; the policy stays).
+      // Any error keeps the current policy / trajectory.
       String args = port.readStringUntil('\n');
       unsigned long size = 0, crcHex = 0;
-      if (sscanf(args.c_str(), " %lu %lx", &size, &crcHex) != 2 || size < 64 || size > 400000) {
-        port.println("ERR usage: U <size> <crc32hex>");
-        break;
-      }
+      if (sscanf(args.c_str(), " %lu %lx", &size, &crcHex) != 2 || size < 64) { port.println("ERR usage: U <size> <crc32hex>"); break; }
       if (autonomousMode) { port.println("ERR stop G mode first"); break; }
-      File f = LittleFS.open("/policy.tmp", "w");
-      if (!f) { port.println("ERR cannot open /policy.tmp"); break; }
-      const size_t CHUNK = 256;
-      uint8_t buf[CHUNK];
-      uint32_t crc = 0;
-      size_t total = 0;
-      bool ok = true;
-      port.printf("READY %u\n", (unsigned)CHUNK);
-      while (total < size) {
-        size_t want = min((size_t)CHUNK, (size_t)(size - total));
-        size_t got = 0;
-        unsigned long t0 = millis();
-        while (got < want && millis() - t0 < 3000) {
-          int n = port.available();
-          if (n > 0) got += port.readBytes(buf + got, min((size_t)n, want - got));
-          else delay(1);
-        }
-        if (got != want) { ok = false; port.printf("ERR timeout at %u\n", (unsigned)total); break; }
-        if (f.write(buf, got) != got) { ok = false; port.println("ERR write failed"); break; }
-        crc = crc32Update(crc, buf, got);
-        total += got;
-        port.printf("OK %u\n", (unsigned)total);
-      }
-      f.close();
-      if (ok && crc != crcHex) { ok = false; port.printf("ERR crc %08lx != %08lx\n", (unsigned long)crc, crcHex); }
-      if (ok) {   // a trajectory (magic BRLT) goes to /traj.bin; the active policy stays
-        char mg[4] = {0};
-        File t = LittleFS.open("/policy.tmp", "r");
-        if (t) { t.read((uint8_t *)mg, 4); t.close(); }
-        if (memcmp(mg, "BRLT", 4) == 0) {
-          uint16_t n = 0; char nm[33];
-          const char *e = checkTrajFile("/policy.tmp", &n, nm);
-          if (e) {
-            port.printf("ERR trajectory rejected: %s\n", e);
-            LittleFS.remove("/policy.tmp");
+      bool isTraj = false;
+      File f;
+      bool ok = receiveUpload(port, size, crcHex, [&](const uint8_t *d, size_t n, size_t total) -> const char * {
+        if (total == 0) {
+          isTraj = memcmp(d, "BRLT", 4) == 0;
+          if (isTraj) {
+            if (size > TRAJ_HEADER + TRAJ_MAX_FRAMES * WALKING_DOF * 2) return "trajectory too long";
+            f = LittleFS.open("/traj.tmp", "w");
+            if (!f) return "cannot open /traj.tmp";
           } else {
-            LittleFS.remove("/traj.bin");
-            LittleFS.rename("/policy.tmp", "/traj.bin");
-            port.printf("DONE TRAJ %s (%u frames)\n", nm, (unsigned)n);
+            const char *err = policyStore.beginWrite(size);
+            if (err) return err;
           }
-          lastCommandTime = 0;
-          break;
         }
-      }
-      if (ok) {
-        const char *err = loadPolicyFromFS("/policy.tmp");   // parse + activate
-        if (err) { ok = false; port.printf("ERR policy rejected: %s\n", err); }
-      }
-      if (ok) {
-        LittleFS.remove("/policy.bin");
-        LittleFS.rename("/policy.tmp", "/policy.bin");
-        simActuator.reset();
-        port.printf("DONE %s (%u bytes)\n", pol.name, (unsigned)total);
-      } else {
-        LittleFS.remove("/policy.tmp");
+        if (isTraj) return f.write(d, n) == n ? nullptr : "write failed";
+        return policyStore.write(d, n);
+      });
+      if (isTraj) {
+        f.close();
+        uint16_t n = 0; char nm[33];
+        const char *e = ok ? checkTrajFile("/traj.tmp", &n, nm) : nullptr;
+        if (e) { ok = false; port.printf("ERR trajectory rejected: %s\n", e); }
+        if (ok) {
+          LittleFS.remove("/traj.bin");
+          LittleFS.rename("/traj.tmp", "/traj.bin");
+          port.printf("DONE TRAJ %s (%u frames)\n", nm, (unsigned)n);
+        } else {
+          LittleFS.remove("/traj.tmp");
+        }
+      } else if (ok) {
+        const char *err = policyStore.finish(pol);
+        if (err) port.printf("ERR policy rejected: %s\n", err);
+        else { simActuator.reset(); port.printf("DONE %s (%lu bytes)\n", pol.name, size); }
       }
       lastCommandTime = 0;
+      break;
+    }
+
+    case 'R': {
+      // Back to the compiled-in policy; an uploaded one is no longer used.
+      if (port.available() && port.peek() == '\n') port.read();
+      loadCompiledPolicy();
+      policyStore.forget();
+      simActuator.reset();
+      port.printf("DONE %s (compiled-in)\n", pol.name);
       break;
     }
 
@@ -1586,15 +1545,15 @@ void setup() {
 
   servoMutex = xSemaphoreCreateMutex();
 
-  // Policy: compiled-in first, then /policy.bin from LittleFS if present and valid.
+  // Policy: the uploaded one if it is valid and belongs to this build, else the compiled-in one.
   loadCompiledPolicy();
-  if (!LittleFS.begin(true)) {                 // format on first use
-    Serial.println("LittleFS mount failed -- using compiled-in policy");
-  } else {
-    const char *err = loadPolicyFromFS();
-    if (err) Serial.printf("Policy from flash not loaded (%s) -- using compiled-in policy\n", err);
+  {
+    const char *err = policyStore.begin(pol);
+    if (err) Serial.printf("Uploaded policy: %s -- using the compiled-in one\n", err);
   }
-  Serial.printf("Policy: %s (%s)\n", pol.name, pol.fromFlash ? "flash" : "compiled");
+  if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed -- no trajectories");   // format on first use
+  LittleFS.remove("/policy.bin");              // firmware 1.2 and older kept uploaded policies here
+  Serial.printf("Policy: %s (%s)\n", pol.name, pol.fromFlash ? "uploaded" : "compiled");
 
   loadCalibration();
   attachAllServos();
@@ -1606,7 +1565,7 @@ void setup() {
 
   imuSetup();
 
-  Serial.println("Ready. Commands: v/V (stream on/off), ? (info + IMU), X (policy self-test), U (policy upload), I (IMU recalib)");
+  Serial.println("Ready. Commands: v/V (stream on/off), ? (info + IMU), X (policy self-test), U (policy upload), R (back to the compiled-in policy), I (IMU recalib)");
   Serial.println("  c (zero pose), C/K (calib offset/save), m/M (joints), G (autonomous RL); servos are never switched off");
 }
 

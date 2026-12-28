@@ -3,8 +3,9 @@
 // IMU (MPU6050 DMP or ICM42670 Madgwick) + policy network + IK gait layer (policy_core.h) + servos.
 //   Pairing: hold Share + PS until the light bar flashes fast. Options = stand up and walk,
 //   left stick = speed / curve, L2 = body height (pull to crouch), Cross = stop. Light bar: blue idle, green walking, red stopped.
-//   USB serial (921600 baud, newline): `?` info, `X` self-test, `c` calibration pose, `C <dof> <deg>` adjust a joint,
-//   `K` save the calibration, `I` IMU calibration. The servos are never switched off.
+//   USB serial (921600 baud, newline) and Bluetooth serial (`BittleRLCtrl`): `?` info, `X` self-test, `U` policy upload,
+//   `R` back to the compiled-in policy, `c` calibration pose, `C <dof> <deg>` adjust a joint, `K` save the calibration,
+//   `I` IMU calibration. The servos are never switched off.
 // Third-party drivers (ESP32Servo, MPU6050/I2Cdev, ICM42670) are not part of this repository:
 // run `python scripts/fetch_firmware_deps.py` once before compiling.
 
@@ -16,11 +17,12 @@
 #include "MPU6050_6Axis_MotionApps_V6_12.h"
 #include "petoi_icm42670p.h"
 #include "ESP32Servo.h"
-#include <Bluepad32.h>             // DualShock 4 over Bluetooth Classic (BTstack; no Bluetooth serial)
+#include <Bluepad32.h>             // DualShock 4 over Bluetooth Classic (BTstack)
+#include "bt_serial.h"             // Bluetooth serial port next to it: policy upload, commands
 #include "policy_weights.h"
 #include "pad_map.h"               // after policy_weights.h: full stick = POLICY_CMD_VX_MAX
-#include <LittleFS.h>
 #include "policy_core.h"
+#include "policy_store.h"
 #include "imu_filter.h"
 #ifdef POLICY_IK
 #ifdef IK_PHASE_SHIFT_ON
@@ -93,18 +95,13 @@ unsigned long lastCommandTime = 0;
 
 // ============================================================
 // Policy configuration (runtime): network + every constant of the observation/actuator
-// model, taken from the trained run by bittle_rl_controller/export.py. Filled at boot from
-// /policy.bin (LittleFS, uploaded with the `U` command over USB or Bluetooth) or, if that
-// is missing/invalid, from the compiled-in policy_weights.h. Python reference of all math
+// model, taken from the trained run by bittle_rl_controller/export.py. Compiled in (policy_weights.h) or
+// uploaded over USB / Bluetooth with the `U` command (policy_store.h). Python reference of all math
 // below: bittle_rl_controller/firmware_model.py (tests/test_export.py checks it against the sim).
 // ============================================================
 static const int SERVO_MAP[8] = {8, 12, 9, 13, 11, 15, 10, 14};
 PolicyCfg pol;                     // active policy (types and math: policy_core.h)
-// DualShock firmware: COMPILED-IN POLICY ONLY. The Bluetooth gamepad stack (BTstack) needs
-// the static RAM the 64 KB upload buffer used (link error: DRAM overflow by 37 KB). The
-// weights stay in flash as constants (policy_weights.h); changing the policy = export with
-// --header firmware/bittle_rl_dualshock_firmware/policy_weights.h and flash. A /policy.bin
-// from the other firmware is ignored.
+PolicyStore policyStore;           // uploaded policies in flash (policy_store.h)
 static_assert(POLICY_OBS_SIZE == PC_OBS && POLICY_ACT_SIZE == PC_NOUT, "policy header != firmware core");
 static_assert(POLICY_FORMAT_VERSION == 2, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
 
@@ -139,11 +136,6 @@ void loadCompiledPolicy() {
   pol.kp = POL_SIM_KP; pol.forceRange = POL_SIM_FORCERANGE; pol.damping = POL_SIM_DAMPING;
   pol.frictionLoss = POL_SIM_FRICTIONLOSS; pol.dt = POL_SIM_DT; pol.nFrames = POL_SIM_NFRAMES;
   pol.nTest = POLICY_N_TEST; pol.testObs = TEST_OBS; pol.testAct = TEST_ACT;
-}
-
-const char *loadPolicyFromFS(const char *path = "/policy.bin") {
-  (void)path;
-  return "DualShock firmware uses the compiled-in policy only";
 }
 
 SimActuator simActuator(&pol);     // load-free actuator model -> obs[14:22] (policy_core.h)
@@ -409,7 +401,8 @@ imu42670p icm(Wire, 1);  // address_lsb=1 → 0x69
 float imu_quat[4] = {1, 0, 0, 0};
 float imu_gyro_dps[3] = {0, 0, 0};
 
-// Bluetooth Serial
+BtSerial SerialBT;                   // commands and policy upload over Bluetooth (bt_serial.h)
+bool gStartedFromBT = false;         // `G` came over Bluetooth: stop when that link is lost
 // ---- DualShock 4 (Bluepad32) ---------------------------------------------------------------
 // Pairing: hold Share + PS on the controller until the light bar flashes fast; Bittle accepts
 // new controllers while none is connected. Bluepad32 keeps the pairing; afterwards PS connects.
@@ -431,6 +424,7 @@ void onPadConnected(ControllerPtr ctl) {
     pad = ctl;
     padLost = false;
     BP32.enableNewBluetoothConnections(false);    // one driver at a time
+    SerialBT.setVisible(false);
     Serial.printf("GAMEPAD connected: %s\n", ctl->getModelName().c_str());
     padColor(0, 0, 255);
   }
@@ -440,7 +434,8 @@ void onPadDisconnected(ControllerPtr ctl) {
   if (ctl == pad) {
     pad = nullptr;
     padLost = true;
-    BP32.enableNewBluetoothConnections(true);
+    BP32.enableNewBluetoothConnections(!SerialBT.connected());
+    SerialBT.setVisible(true);
     Serial.println("GAMEPAD disconnected");
   }
 }
@@ -941,7 +936,7 @@ void processSerialFrom(Stream &port) {
       // Info: active policy + IMU type + heap, then one IMU line (as before)
       if (port.available() && port.peek() == '\n') port.read();
       port.printf("POLICY %s source=%s layers=%d obs=%d act=%d kp=%.3f force=%.3f damp=%.4f I0=%.2e jvmax=%.2f\n",
-                  pol.name, pol.fromFlash ? "flash" : "compiled", pol.nLayers, POLICY_OBS_SIZE,
+                  pol.name, pol.fromFlash ? "uploaded" : "compiled", pol.nLayers, POLICY_OBS_SIZE,
                   POLICY_ACT_SIZE, pol.kp, pol.forceRange, pol.damping, pol.inertia[0], pol.jointVelMax);
       port.printf("IMU %s  heap_free=%u  fw=%s %s\n", imuType == IMU_MPU6050 ? "MPU6050" : "ICM42670",
                   (unsigned)ESP.getFreeHeap(), __DATE__, __TIME__);
@@ -1323,9 +1318,32 @@ void processSerialFrom(Stream &port) {
     }
 
     case 'U': {
-      // Policy upload is not available in the DualShock firmware (compiled-in policy only).
-      port.readStringUntil('\n');
-      port.println("ERR upload not supported: DualShock firmware uses the compiled-in policy (export --header + flash)");
+      // Policy upload over USB or Bluetooth: "U <size> <crc32 hex>\n", then the bytes (receiveUpload).
+      // Any error keeps the current policy.
+      String args = port.readStringUntil('\n');
+      unsigned long size = 0, crcHex = 0;
+      if (sscanf(args.c_str(), " %lu %lx", &size, &crcHex) != 2 || size < 64) { port.println("ERR usage: U <size> <crc32hex>"); break; }
+      const char *err = policyStore.beginWrite(size);
+      if (err) { port.printf("ERR %s\n", err); break; }
+      padColor(255, 255, 255);               // white: receiving
+      bool ok = receiveUpload(port, size, crcHex, [](const uint8_t *d, size_t n, size_t) { return policyStore.write(d, n); });
+      if (ok && (err = policyStore.finish(pol))) { ok = false; port.printf("ERR policy rejected: %s\n", err); }
+      if (ok) {
+        simActuator.reset();
+        port.printf("DONE %s (%lu bytes)\n", pol.name, size);
+        padRumble(150);
+      }
+      padColor(0, 0, 255);
+      break;
+    }
+
+    case 'R': {
+      // Back to the compiled-in policy; an uploaded one is no longer used.
+      if (port.available() && port.peek() == '\n') port.read();
+      loadCompiledPolicy();
+      policyStore.forget();
+      simActuator.reset();
+      port.printf("DONE %s (compiled-in)\n", pol.name);
       break;
     }
 
@@ -1341,6 +1359,7 @@ void processSerialFrom(Stream &port) {
       }
       gRunLimitMs = (gSec > 0.0f) ? (unsigned long)(min(gSec, 120.0f) * 1000.0f) : 30000UL;
       gPadSession = false;
+      gStartedFromBT = (&port == (Stream *)&SerialBT);
       if (!autonomousMode && battVolt < BATT_LOW_START_V) {
         port.printf("REFUSED: battery %.2f V < %.1f V (low or not connected) -- charge it\n",
                     battVolt, BATT_LOW_START_V);
@@ -1379,6 +1398,7 @@ void processSerialFrom(Stream &port) {
 
 void processSerial() {
   processSerialFrom(Serial);
+  processSerialFrom(SerialBT);
 }
 
 // ============================================================
@@ -1394,21 +1414,20 @@ void setup() {
   BP32.setup(&onPadConnected, &onPadDisconnected);   // gamepad stack (BTstack) on core 0
   BP32.enableNewBluetoothConnections(true);
   BP32.enableVirtualDevice(false);
+  SerialBT.begin("BittleRLCtrl");
   const uint8_t *bd = BP32.localBdAddress();
   Serial.printf("Gamepad: Bluepad32 %s, Bittle BT address %02X:%02X:%02X:%02X:%02X:%02X\n", BP32.firmwareVersion(),
                 bd[0], bd[1], bd[2], bd[3], bd[4], bd[5]);
 
   servoMutex = xSemaphoreCreateMutex();
 
-  // Policy: compiled-in first, then /policy.bin from LittleFS if present and valid.
+  // Policy: the uploaded one if it is valid and belongs to this build, else the compiled-in one.
   loadCompiledPolicy();
-  if (!LittleFS.begin(true)) {                 // format on first use
-    Serial.println("LittleFS mount failed -- using compiled-in policy");
-  } else {
-    const char *err = loadPolicyFromFS();
-    if (err) Serial.printf("Policy from flash not loaded (%s) -- using compiled-in policy\n", err);
+  {
+    const char *err = policyStore.begin(pol);
+    if (err) Serial.printf("Uploaded policy: %s -- using the compiled-in one\n", err);
   }
-  Serial.printf("Policy: %s (%s)\n", pol.name, pol.fromFlash ? "flash" : "compiled");
+  Serial.printf("Policy: %s (%s)\n", pol.name, pol.fromFlash ? "uploaded" : "compiled");
 
   loadCalibration();
   attachAllServos();
@@ -1420,7 +1439,7 @@ void setup() {
 
   imuSetup();
 
-  Serial.println("Ready. Commands: v/V (stream on/off), ? (info + IMU), X (policy self-test), U (policy upload), I (IMU recalib)");
+  Serial.println("Ready. Commands: v/V (stream on/off), ? (info + IMU), X (policy self-test), U (policy upload), R (back to the compiled-in policy), I (IMU recalib)");
   Serial.println("  c (zero pose), C/K (calib offset/save), m/M (joints), G (autonomous RL); servos are never switched off");
 }
 
@@ -1464,15 +1483,16 @@ bool killRequested() {
   // commands are never parsed while autonomous -- in an earlier firmware a byte arriving
   // during readIMU() went to processSerial(), was dropped as an unknown command, and the
   // robot kept walking after the host had disconnected.
-  if (Serial.available()) {
+  if (Serial.available() || SerialBT.available()) {
     while (Serial.available()) Serial.read();
+    while (SerialBT.available()) SerialBT.read();
     return true;
   }
   return false;
 }
 
 // Start a gamepad session (Options): same start as `G`, command = live stick, stops on Cross,
-// gamepad loss, run limit (PAD_RUN_LIMIT_S), low battery or any USB byte.
+// gamepad loss, run limit (PAD_RUN_LIMIT_S), low battery or any byte on USB or Bluetooth serial.
 void startGamepadSession() {
   if (battVolt < BATT_LOW_START_V) {
     Serial.printf("GAMEPAD start REFUSED: battery %.2f V < %.1f V\n", battVolt, BATT_LOW_START_V);
@@ -1509,6 +1529,16 @@ void startGamepadSession() {
 void loop() {
   vTaskDelay(1);                    // let the Bluetooth stack breathe (Bluepad32 recommendation)
   BP32.update();                    // newest gamepad state (non-blocking)
+  SerialBT.realtime = autonomousMode;
+  {                                 // no search for new gamepads while a computer is connected: it slows the upload down
+    static bool btWas = false;
+    bool bt = SerialBT.connected();
+    if (bt != btWas) {
+      btWas = bt;
+      if (!pad) BP32.enableNewBluetoothConnections(!bt);
+      Serial.println(bt ? "BLUETOOTH serial connected" : "BLUETOOTH serial disconnected");
+    }
+  }
   {
     bool st = pad && pad->miscStart(), sp = pad && pad->a();
     padStartEdge = st && !padPrevStart;
@@ -1521,6 +1551,7 @@ void loop() {
   if (autonomousMode && battVolt < BATT_LOW_STOP_V) { stopAutonomous("battery low"); return; }
   if (autonomousMode) {
     if (killRequested()) { stopAutonomous("key"); return; }
+    if (!gPadSession && gStartedFromBT && !SerialBT.connected()) { stopAutonomous("bluetooth disconnected"); return; }
     if (gPadSession && (padLost || pad == nullptr)) { stopAutonomous("gamepad disconnected"); return; }
     if (gPadSession && padStopEdge) { stopAutonomous("gamepad stop"); return; }
     if (gPhase == G_RUN && millis() - gPhaseStart >= gRunLimitMs) { stopAutonomous("run time limit"); return; }

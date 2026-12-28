@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **Policies over Bluetooth, also with the DualShock firmware:** `tools/robot.py --bt upload --run ...` sends a policy
+  without flashing, `builtin` goes back to the compiled-in one. Uploaded policies now have their own flash area and run
+  from there: up to 128 kB (so `bittle_step` fits) and 70 kB more free RAM in the developer firmware. Checksum and
+  self-test before a policy is used; a broken upload keeps the old one. Not yet tested on a robot.
+  **Flash once over USB** to get the new flash layout. The servo calibration stays; policies and trajectories uploaded to
+  the developer firmware before have to be uploaded again.
 * **Small policy** `pretrained/bittle_step_64_48_32` (hidden layers 64, 48, 32; 7,999 instead of 16,958 numbers) with the
   functions of `bittle_step`; tested only in simulation so far. The firmwares still compile in `bittle_step`. Config
   `configs/bittle_step_64_48_32.yaml`.

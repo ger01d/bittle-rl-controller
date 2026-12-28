@@ -41,7 +41,7 @@ There are two firmware variants:
 
 | | |
 |---|---|
-| **DualShock firmware** (`firmware/bittle_rl_dualshock`) | Flash it, pair the controller, walk. This is the one to start with. |
+| **DualShock firmware** (`firmware/bittle_rl_dualshock`) | Flash it, pair the controller, walk. This is the one to start with. New policies can be sent over Bluetooth. |
 | **Developer firmware** (`firmware/bittle_rl_dev`) | USB / Bluetooth serial: upload your own trained policies without reflashing, scripted runs, telemetry. See [docs/developer.md](docs/developer.md). |
 
 ## What you need
@@ -240,8 +240,8 @@ on the robot.
 python -m bittle_rl_controller.export --run runs/my_walk            # writes firmware/bittle_rl_dualshock/policy_weights.h
 ```
 
-With the developer firmware you can upload a policy without reflashing; see
-[docs/developer.md](docs/developer.md). Tests: `pytest tests`.
+Or send it over Bluetooth, without flashing: `python tools/robot.py --bt upload --run runs/my_walk`, see
+[docs/developer.md](docs/developer.md#upload-a-policy-without-flashing). Tests: `pytest tests`.
 
 ## How this was built
 
