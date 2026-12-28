@@ -2,6 +2,14 @@
 # simulated Bittle as it gets further (terrain.curriculum). Grip, servos and sensor are the same for all of them.
 extends: bittle_rough_50hz.yaml
 description: "bittle_rough_hard: slopes 20 degrees, ground 2 cm, 50 Hz"
+reward:
+  fac_body_height: 2.0            # walk at normal height, duck only where it helps
+model:
+  friction_cone: elliptic         # correct grip on slopes
+  solver_steps: 6
+  solver_ls_steps: 20
+  impratio: 1.0
+  contacts: legs                  # the body never touches the ground before the episode ends
 terrain:
   slope_max_deg: 20.0
   bump_max_cm: 2.0

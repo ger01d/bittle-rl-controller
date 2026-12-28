@@ -202,3 +202,62 @@ def test_changing_grip_servos_and_sensor(tmp_path):
     for v, lo, hi in ((strength, 0.85, 1.15), (grip, 0.3, 0.8)):
         assert all((x >= lo - 1e-6).all() and (x <= hi + 1e-6).all() for x in v) and np.ptp(v[0]) > 0.05
         assert (np.abs(v[0] - v[1]) > 1e-6).any()
+
+
+def test_grip_on_a_slope():
+    """The walk without a policy up a slope of 12 degrees: the solver settings of bittle_rough_hard against a fine calculation."""
+    import mujoco
+
+    def speed(cfg_model, **opt):
+        m = mujoco.MjModel.from_xml_string(physics.build_model_xml(cfg_model))
+        for k, v in opt.items():
+            setattr(m.opt, k, v)
+        a = np.radians(12.0)
+        m.opt.gravity[:] = [-9.81 * np.sin(a), 0.0, -9.81 * np.cos(a)]
+        d = mujoco.MjData(m)
+        q = [m.joint(n).qposadr[0] for n in physics.JOINT_NAMES]
+        ctrl = [int(np.where(m.actuator_trnid[:, 0] == m.joint(n).id)[0][0]) for n in physics.JOINT_NAMES]
+        d.qpos[q] = np.radians(physics.STAND_POSE_DEG)
+        cx, ch = ik_gait_gen.stance_centres(physics.STAND_POSE_DEG)
+        p = np.asarray(ik_gait_gen.feedforward_params(0.10, 0.0))
+        phase, start = 0.0, None
+        targets = jax.jit(lambda ph, k: ik_gait_gen.joint_deg(ph, jp.asarray(p).at[:4].multiply(k), cx, ch, ik_gait_gen.gait_offsets(1.0, 0.25),
+                                                              heights=k * jp.array([1.5, 1.5, 2.0, 2.0])))
+        for i in range(200):
+            phase = (phase + 0.02 / p[6]) % 1.0
+            d.ctrl[ctrl] = np.radians(np.asarray(targets(phase, min(1.0, i / 20))))
+            for _ in range(int(round(0.02 / m.opt.timestep))):
+                mujoco.mj_step(m, d)
+            if i == 50:
+                start = d.qpos[0]
+        return 100 * (d.qpos[0] - start) / (149 * 0.02)
+    base = config.DEFAULTS["model"]
+    fine = speed(base, timestep=0.0005, iterations=50, ls_iterations=50, cone=1, impratio=20.0)
+    assert abs(speed(_cfg("bittle_rough_hard")["model"]) - fine) < 1.5
+    assert speed(base) < fine - 2.0                    # what the old settings do: far too slippery
+
+
+def test_only_the_legs_touch_the_ground():
+    import mujoco
+    m = mujoco.MjModel.from_xml_string(physics.build_model_xml(_cfg("bittle_rough_hard")["model"], terrain=True))
+    assert (m.opt.cone, m.opt.iterations, m.opt.ls_iterations, m.opt.impratio) == (1, 6, 20, 1.0)
+    on = [(m.geom(i).name, m.body(int(m.geom_bodyid[i])).name) for i in range(m.ngeom) if m.geom_bodyid[i] and (m.geom_contype[i] or m.geom_conaffinity[i])]
+    assert len(on) == 8 and all(b.startswith("lowleg") for _, b in on)
+
+
+def test_ducking_costs_and_a_single_short_leg_hardly_does(tmp_path):
+    """reward.fac_body_height: all paws up = the body lower. The same steps with and without the penalty."""
+    cost = {}
+    for name, act in (("all", jp.zeros(12).at[4:8].set(1.0)), ("one", jp.zeros(12).at[4].set(1.0))):
+        total = []
+        for fac in (0.0, 2.0):
+            cfg = _cfg("bittle_rough_50hz")
+            cfg["reward"]["fac_body_height"] = fac
+            env = _env(tmp_path, cfg, cmd_schedule=[(0.0, 0.1, 0.0)], ground=Terrain.make())
+            s, step = env.reset(jax.random.PRNGKey(0)), jax.jit(env.step)
+            for _ in range(12):
+                s = step(s, act)
+            total.append(float(s.reward))
+        cost[name] = (total[0] - total[1]) / env.dt
+    assert cost["all"] == pytest.approx(2.0 * 2.0 ** 2, rel=0.01)         # 2 cm lower
+    assert cost["one"] == pytest.approx(cost["all"] / 16, rel=0.02)

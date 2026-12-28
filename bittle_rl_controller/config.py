@@ -35,6 +35,9 @@ DEFAULTS = {
         "fac_slew": 0.016,             # commanded joint speed above slew_limit_deg_s, squared
         "slew_limit_deg_s": 900.0,
         "fac_ik_smooth": 5.0,          # squared step change of the applied gait parameters
+        "fac_body_height": 0.0,        # "paws": mean of the four paw heights squared [1/cm^2]: walking lower (or higher)
+                                       # than normal costs, a single short leg hardly does. Without it the policy ducks
+                                       # by 1.2 cm everywhere
         "fac_paw_smooth": 1.0,         # the same for the paw corrections (model.ik_mode "paws")
         # Termination
         "fallen_up_threshold": 0.0,    # body up-vector z below this = fallen
@@ -104,6 +107,14 @@ DEFAULTS = {
         "cog_rand_mm": [0.0, 0.0],
         "control_hz": 50,              # control steps per second (the firmware runs 50)
         "timestep": 0.004,             # physics step [s]; a whole number of them must fit into a control step
+        # Friction. "pyramidal" with few solver steps is fast and fine on flat ground, but on slopes the walking robot
+        # slips far too much: 5.9 instead of 8.9 cm/s up 10 degrees. "elliptic" with 6 / 20 / 1 matches a much finer
+        # calculation within 0.75 cm/s on slopes of 6 and 12 degrees, pyramidal 4 / 8 / 1 within 2.2.
+        "friction_cone": "pyramidal",
+        "solver_steps": 4,
+        "solver_ls_steps": 8,
+        "impratio": 1.0,
+        "contacts": "all",             # "legs": only paws and shins touch the ground (half the contacts, faster)
         "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
         "act_delay_ms": None,          # the same in ms, rounded to physics steps; replaces act_delay_steps if set
         # What a real Bittle does not have exactly; new for every episode, 0 = off. The policy does not see the values.

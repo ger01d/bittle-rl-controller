@@ -38,6 +38,7 @@ LEGS_G = 4 * (5.0 + 17.5)                        # the four legs [g] as in bittl
 _MODEL_DEFAULTS = {"kp": 0.661, "forcerange": 0.3, "damping": 0.01719, "armature": 0.00005, "frictionloss": 0.02,
                    "battery_pos": [0.0056, -0.0056, -0.015], "paw_friction": 0.58, "floor_friction": 0.58,
                    "body_mass_g": 101.0, "battery_mass_g": 58.0, "cog_offset_mm": [0.0, 0.0], "timestep": 0.004}
+_SOLVER_DEFAULTS = {"friction_cone": "pyramidal", "solver_steps": 4, "solver_ls_steps": 8, "impratio": 1.0, "contacts": "all"}
 
 
 def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
@@ -60,8 +61,12 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
         text = f.read()
     mc = dict(_MODEL_DEFAULTS)
     mc.update({k: v for k, v in (model_cfg or {}).items() if k in _MODEL_DEFAULTS})
+    sv = {k: (model_cfg or {}).get(k, v) for k, v in _SOLVER_DEFAULTS.items()}
+    if sv["friction_cone"] not in ("pyramidal", "elliptic") or sv["contacts"] not in ("all", "legs"):
+        raise ValueError(f"model.friction_cone / model.contacts: {sv['friction_cone']!r}, {sv['contacts']!r}")
     flex, knee = _flex_joints(model_cfg or {}), _knee_joint(model_cfg or {})
-    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee and not terrain:
+    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee and not terrain \
+            and sv == _SOLVER_DEFAULTS:
         return text
 
     def sub(pattern, repl):
@@ -81,6 +86,10 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
     sub(r'<geom name="floor" friction="[^"]*" ', f'<geom name="floor" {fl} ')
     if float(mc["timestep"]) != _MODEL_DEFAULTS["timestep"]:
         sub(r'<option timestep="[^"]*"', f'<option timestep="{g(mc["timestep"])}"')
+    if sv != _SOLVER_DEFAULTS:
+        sub(r'(<option timestep="[^"]*") iterations="4" ls_iterations="8"/>',
+            lambda m: f'{m[1]} iterations="{int(sv["solver_steps"])}" ls_iterations="{int(sv["solver_ls_steps"])}" '
+                      f'cone="{sv["friction_cone"]}" impratio="{g(sv["impratio"])}"/>')
     if terrain:
         planes = ""
         for k, leg in enumerate(LEGS):
@@ -108,6 +117,11 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
         if knee:
             servo_joint = f'<joint class="servo_lower_joint" name="{servo}"/>'
             sub(re.escape(servo_joint), servo_joint + knee.replace("LEG", leg))
+    if sv["contacts"] == "legs":
+        off = 'contype="0" conaffinity="0"'
+        sub(r'<geom name="body_box" ', f'<geom name="body_box" {off} ')
+        sub(r'<geom name="battery_box" ', f'<geom name="battery_box" {off} ')
+        sub(r'(<default class="upper_leg">\s*<geom )', lambda m: m[1] + off + " ")
     if "<inertial" in text:
         raise ValueError("bittle.xml must not hold an explicit inertial (brax would drop the battery's mass)")
     return text

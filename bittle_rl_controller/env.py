@@ -312,7 +312,7 @@ class BittleEnv(Env):
             raise ValueError("model.ik_mode 'paws' has no lean outputs: set model.ik_lean 0")
         self._paw_range, self._paw_rate_s = float(ik_paw_range_cm), float(ik_paw_rate_s)
         self._swing_h = tuple(float(v) for v in ik_swing_h_cm)
-        self._fac_paw_smooth = _cfg["fac_paw_smooth"]
+        self._fac_paw_smooth, self._fac_height = _cfg["fac_paw_smooth"], _cfg["fac_body_height"]
         self._ik_level = bool(ik_level) and self._paw_mode
         self._per_step = (PERIOD / self._dt) ** 2     # squared changes per step mean the same at every control rate
         if not 0.05 <= self._ik_s_min <= ik_gait_gen.S_FF:
@@ -816,11 +816,14 @@ class BittleEnv(Env):
             penalty_heading, yaw_err = heading_penalty(body_quat, local_linvel[1], self._fac_heading,
                                                        self._fac_lateral)
 
+        penalty_height = self._fac_height * jp.square(jp.mean(corr["paw_up"])) if self._paw_mode else 0.0
+
         reward_raw = (reward_vel
                       + reward_yaw_track
                       - penalty_ik_smooth
                       - penalty_slew
                       - penalty_heading
+                      - penalty_height
                       - penalty_orientation)
         fallen = up_vec[2] < self._fallen_up_threshold
         if ground is not None:             # for the next episode's difficulty: way along the command, commanded way
