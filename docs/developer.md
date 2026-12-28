@@ -231,9 +231,9 @@ slopes 86 % instead of 65 %. On flat ground it rolls a little more (3.3° instea
 * **Dead time** 8 ms instead of 40: an estimated 5 ms in the servo and about 3 ms for computing and the servo pulse.
 * Off in all configs so far, new for every episode if set: grip 0.3–0.8 (`terrain.grip`), servo strength ±15 %, tilt error
   ±1.5° and sensor noise (`model.servo_strength_rand`, `tilt_bias_deg`, `tilt_noise_deg`, `gyro_noise`).
-* **Friction** (`model.friction_cone`, `solver_steps`, `solver_ls_steps`, `contacts`): the fast default solver lets the walking
-  robot slip far too much on slopes (12° uphill: 3.5 instead of 7.4 cm/s without a policy). `bittle_rough_hard` uses the
-  elliptic cone with 6 solver steps and only paws and shins as contacts. Runs before that learned on too slippery slopes.
+* **Friction:** the default solver lets the walking robot slip far too much on slopes (12° uphill: 3.5 instead of 7.4 cm/s
+  without a policy). `bittle_rough_hard` uses half the time step, only paws and shins as contacts and 0.58 × 1.2 friction
+  for the pyramidal cone: 0.7 instead of 2.2 cm/s error. Runs before that learned on too slippery slopes.
 * **Body height** (`reward.fac_body_height`): without it the policy shortens all legs by 1.2 cm on every ground.
 * The body may roll on a side slope: anything between level and parallel to the ground costs nothing.
 

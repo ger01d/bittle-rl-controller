@@ -240,7 +240,7 @@ def test_grip_on_a_slope():
 def test_only_the_legs_touch_the_ground():
     import mujoco
     m = mujoco.MjModel.from_xml_string(physics.build_model_xml(_cfg("bittle_rough_hard")["model"], terrain=True))
-    assert (m.opt.cone, m.opt.iterations, m.opt.ls_iterations, m.opt.impratio) == (1, 6, 20, 1.0)
+    assert (m.opt.timestep, m.opt.cone, m.opt.iterations) == (0.002, 0, 4)
     on = [(m.geom(i).name, m.body(int(m.geom_bodyid[i])).name) for i in range(m.ngeom) if m.geom_bodyid[i] and (m.geom_contype[i] or m.geom_conaffinity[i])]
     assert len(on) == 8 and all(b.startswith("lowleg") for _, b in on)
 
@@ -261,3 +261,10 @@ def test_ducking_costs_and_a_single_short_leg_hardly_does(tmp_path):
         cost[name] = (total[0] - total[1]) / env.dt
     assert cost["all"] == pytest.approx(2.0 * 2.0 ** 2, rel=0.01)         # 2 cm lower
     assert cost["one"] == pytest.approx(cost["all"] / 16, rel=0.02)
+
+
+def test_solver_settings_reach_the_model():
+    import mujoco
+    cfg = _cfg("bittle_rough_hard", friction_cone="elliptic", solver_steps=6, solver_ls_steps=20, impratio=2.0)
+    o = mujoco.MjModel.from_xml_string(physics.build_model_xml(cfg["model"])).opt
+    assert (o.cone, o.iterations, o.ls_iterations, o.impratio) == (1, 6, 20, 2.0)

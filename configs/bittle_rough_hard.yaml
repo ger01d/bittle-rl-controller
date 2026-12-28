@@ -5,11 +5,13 @@ description: "bittle_rough_hard: slopes 20 degrees, ground 2 cm, 50 Hz"
 reward:
   fac_body_height: 2.0            # walk at normal height, duck only where it helps
 model:
-  friction_cone: elliptic         # correct grip on slopes
-  solver_steps: 6
-  solver_ls_steps: 20
-  impratio: 1.0
-  contacts: legs                  # the body never touches the ground before the episode ends
+  # Correct grip on slopes at almost the speed of the default solver: half the time step, half the contacts (the body never
+  # touches the ground before the episode ends), and 0.58 * 1.2 friction, because the pyramidal cone has only 71 % of the
+  # grip between its corners.
+  timestep: 0.002
+  contacts: legs
+  paw_friction: 0.696
+  floor_friction: 0.696
 terrain:
   slope_max_deg: 20.0
   bump_max_cm: 2.0

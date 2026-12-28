@@ -107,9 +107,9 @@ DEFAULTS = {
         "cog_rand_mm": [0.0, 0.0],
         "control_hz": 50,              # control steps per second (the firmware runs 50)
         "timestep": 0.004,             # physics step [s]; a whole number of them must fit into a control step
-        # Friction. "pyramidal" with few solver steps is fast and fine on flat ground, but on slopes the walking robot
-        # slips far too much: 5.9 instead of 8.9 cm/s up 10 degrees. "elliptic" with 6 / 20 / 1 matches a much finer
-        # calculation within 0.75 cm/s on slopes of 6 and 12 degrees, pyramidal 4 / 8 / 1 within 2.2.
+        # Friction. The defaults are fast and fine on flat ground, but on slopes the walking robot slips too much: errors of
+        # 2.2 cm/s on 6 - 12 degrees against a much finer calculation. bittle_rough_hard (0.002 s, contacts "legs", friction
+        # * 1.2): 0.7 cm/s. "elliptic" with 6 / 20 steps is as good, but 4.5 times slower on the GPU.
         "friction_cone": "pyramidal",
         "solver_steps": 4,
         "solver_ls_steps": 8,
