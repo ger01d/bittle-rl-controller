@@ -1,0 +1,158 @@
+"""Rough ground, paw corrections and 240 Hz (terrain.py, model.ik_mode "paws", configs/bittle_rough.yaml)."""
+import os
+
+import jax
+import jax.numpy as jp
+import numpy as np
+import pytest
+
+from bittle_rl_controller import config, export, ik_gait_gen, physics, symmetry
+from bittle_rl_controller.env import make_env
+from bittle_rl_controller.terrain import LEVELS, PAW_R, Terrain
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+
+def _cfg(name="bittle_rough", **model):
+    cfg = config.build(os.path.join(ROOT, "configs", name + ".yaml"))
+    cfg["model"].update(model)
+    return cfg
+
+
+def _env(tmp_path, cfg, **kw):
+    path = tmp_path / "bittle.xml"
+    path.write_text(physics.build_model_xml(cfg["model"], terrain=cfg["terrain"]["enabled"]))
+    return make_env(cfg, xml_path=str(path), **kw)
+
+
+@pytest.fixture(scope="module")
+def terrain():
+    return Terrain(config.DEFAULTS["terrain"])
+
+
+def test_surface_heights(terrain):
+    flat = Terrain.make()
+    pts = jp.asarray(np.random.default_rng(0).uniform(-2, 2, (500, 2)), jp.float32)
+    assert float(jp.abs(jax.vmap(lambda p: terrain.paw(flat, p))(pts)).max()) == 0.0
+    hill = Terrain.make(np.tan(np.radians(10.0)), yaw=0.7, hill_at=(0.4, 1.4))
+    z = jax.vmap(lambda p: terrain.smooth(hill, p))(pts)
+    n = jax.vmap(lambda p: terrain.normal(hill, p))(pts)
+    steep = np.degrees(np.arccos(np.asarray(n[:, 2])))
+    assert np.percentile(steep, 90) == pytest.approx(10.0, abs=0.1) and steep.min() < 0.5       # slopes and flat parts
+    assert 0.15 < float(z.max() - z.min()) < 0.20
+    for kind in range(3):                              # full roughness: the highest point 1 cm, the paw sinks into no gap deeper
+        rough = Terrain.make(rough=1.0, patch=kind * LEVELS + LEVELS - 1)
+        z = np.asarray(jax.vmap(lambda p: terrain.paw(rough, p))(jp.asarray(np.random.default_rng(1).uniform(0, 1.44, (20000, 2)), jp.float32)))
+        assert -1e-6 <= z.min() and 0.0085 < z.max() <= 0.0101
+
+
+def test_planes_touch_the_paw_on_the_surface(terrain):
+    g = Terrain.make(np.tan(np.radians(8.0)), 1.0, LEVELS - 1, yaw=0.3, hill_at=(0.5, 1.5))
+    paws = jp.array([[0.05, 0.03, 0.0], [0.05, -0.03, 0.0], [-0.08, 0.03, 0.0], [-0.08, -0.03, 0.0]])
+    z = jax.vmap(lambda p: terrain.paw(g, p))(paws[:, :2]) + PAW_R
+    paws = paws.at[:, 2].set(z)                        # paw centres exactly where they touch
+    pos, quat = terrain.planes(g, paws, jp.array([0.0, 0.0, 0.06]))
+    w, x, y, zq = quat.T
+    n = jp.stack([2 * (x * zq + w * y), 2 * (y * zq - w * x), 1 - 2 * (x * x + y * y)], axis=1)
+    dist = jp.sum((paws - pos[:4]) * n[:4], axis=1) - PAW_R
+    np.testing.assert_allclose(dist, 0.0, atol=1e-6)
+    np.testing.assert_allclose(terrain.paw_height(g, paws), PAW_R, atol=1e-6)
+
+
+def test_zero_corrections_are_the_gait_of_the_command(tmp_path):
+    sched = [(0.0, 0.12, 1.0)]
+    old, new = _cfg("bittle_step", ik_lean=0), _cfg("bittle_step", ik_mode="paws", ik_lean=0, ik_swing_h_cm=[0.5, 2.0])
+    a, b = _env(tmp_path, old, cmd_schedule=sched), _env(tmp_path, new, cmd_schedule=sched)
+    assert (a.action_size, b.action_size, b.observation_size["state"]) == (13, 12, 40)
+    sa, sb = a.reset(jax.random.PRNGKey(0)), b.reset(jax.random.PRNGKey(0))
+    step_a, step_b = jax.jit(a.step), jax.jit(b.step)
+    for _ in range(25):
+        sa, sb = step_a(sa, jp.zeros(13)), step_b(sb, jp.zeros(12))
+        np.testing.assert_allclose(sa.info["prev_targets"], sb.info["prev_targets"], atol=1e-6)
+    obs = np.asarray(sb.obs["state"])
+    assert np.all(obs[22:30] == 0.0) and obs.shape == (40,)
+    sb = step_b(sb, jp.zeros(12).at[4].set(1.0))       # raise the front left paw only
+    moved = np.abs(np.asarray(sb.info["prev_targets"]) - np.asarray(step_a(sa, jp.zeros(13)).info["prev_targets"]))
+    assert moved[:2].max() > 0.01 and moved[2:].max() < 1e-6
+
+
+def test_swing_height_ends_at_the_same_lift():
+    p = ik_gait_gen.feedforward_params(0.05, 0.0)
+    new = [np.asarray(ik_gait_gen.paw_mode_heights(p, (1.5, 2.0), jp.asarray(x), 1.75)) for x in (0.0, 1.75)]
+    np.testing.assert_allclose(new[0], [1.5, 1.5, 2.0, 2.0], atol=1e-6)
+    np.testing.assert_allclose(new[1], ik_gait_gen.swing_heights(p, 1.75), atol=1e-6)
+
+
+@pytest.mark.parametrize("name,steps,hold", [("bittle_rough", 2, 1), ("bittle_rough_50hz", 0, 5)])
+def test_dead_time(tmp_path, name, steps, hold):
+    """240 Hz: the servos get the target of two control steps ago; 50 Hz: at the end of a step they have the new one."""
+    env = _env(tmp_path, _cfg(name), cmd_schedule=[(0.0, 0.15, 0.0)])
+    assert env._hold_steps == hold and env.dt == pytest.approx(1 / 240 if hold == 1 else 0.02)
+    s, step, targets = env.reset(jax.random.PRNGKey(0)), jax.jit(env.step), []
+    for k in range(6):
+        s = step(s, jp.full(12, 0.5))
+        targets.append(np.asarray(s.info["prev_targets"]))
+        if k >= steps:
+            np.testing.assert_allclose(s.pipeline_state.ctrl, targets[k - steps][np.array([0, 2, 6, 4, 1, 3, 7, 5])], atol=1e-6)
+
+
+def test_paw_mirror_maps(tmp_path):
+    from brax.mjx import pipeline
+
+    from test_symmetry import _mirror_q_qd
+    maps = symmetry.paw_layout_maps(True, True)
+    o = np.random.default_rng(0).normal(size=(5, 40)).astype(np.float32)
+    a = np.random.default_rng(1).normal(size=(5, 12)).astype(np.float32)
+    np.testing.assert_allclose(symmetry.mirror_policy_obs(symmetry.mirror_policy_obs(o, maps), maps), o)
+    np.testing.assert_allclose(symmetry.mirror_action(symmetry.mirror_action(a, maps), maps), a)
+    cfg = _cfg("bittle_rough_50hz", battery_pos=[0.0056, 0.0, -0.015], paw_friction=1.0, floor_friction=1.0, cog_rand_mm=[0.0, 0.0])
+    cfg["terrain"]["enabled"] = False
+    ea, eb = (_env(tmp_path, cfg, cmd_schedule=[(0.0, 0.10, k)]) for k in (1.5, -1.5))
+    sa = ea.reset(jax.random.PRNGKey(3))
+    q, qd = _mirror_q_qd(sa.pipeline_state.q, sa.pipeline_state.qd, 7)
+    info = dict(sa.info, ik_phase=jp.array(0.5), cmd=sa.info["cmd"] * jp.array([1.0, -1.0]))
+    for k in ("prev_targets", "joint_norm", "fw_pos", "fw_vel", "joint_mean_ema", "joint_var_ema"):
+        info[k] = sa.info[k][symmetry.JOINT_PERM]
+    info["act_buf"] = sa.info["act_buf"][:, symmetry.JOINT_PERM]
+    sb = sa.replace(pipeline_state=pipeline.init(eb.sys, q, qd), info=info)
+    step_a, step_b = jax.jit(ea.step), jax.jit(eb.step)
+    for act in jax.random.uniform(jax.random.PRNGKey(4), (8, 12), minval=-0.6, maxval=0.6):
+        sa, sb = step_a(sa, act), step_b(sb, symmetry.mirror_action(act, maps))
+        np.testing.assert_allclose(symmetry.mirror_policy_obs(np.asarray(sa.obs["state"]), maps), sb.obs["state"], atol=2e-3)
+
+
+def test_difficulty_follows_success(terrain):
+    k = jax.random.PRNGKey(0)
+    nxt = lambda level, fell, way: float(terrain.next_level(k, jp.array(level), jp.array(fell), jp.array(way), jp.array(1.0)))  # noqa: E731
+    assert nxt(0.5, False, 0.9) == pytest.approx(0.6)
+    assert nxt(0.5, True, 0.9) == pytest.approx(0.4)
+    assert nxt(0.5, False, 0.2) == pytest.approx(0.4)
+    assert nxt(0.5, False, 0.6) == pytest.approx(0.5)
+    assert nxt(0.0, True, 0.0) == 0.0
+    assert 0.0 <= nxt(0.95, False, 1.0) <= 1.0
+
+
+def test_new_ground_every_episode(tmp_path):
+    """With brax's training wrappers: other ground after a reset, and the robot starts on it, not in it."""
+    from brax.envs.wrappers import training
+    cfg = _cfg("bittle_rough_50hz")
+    cfg["terrain"].update(shares=[0, 0, 0, 1], level_start=1.0)
+    env = _env(tmp_path, cfg)
+    w = training.wrap(env, episode_length=6, action_repeat=1)
+    s, step, seen = w.reset(jax.random.split(jax.random.PRNGKey(0), 8)), jax.jit(w.step), []
+    for k in range(19):
+        s = step(s, jp.zeros((8, 12)))
+        if k in (0, 6, 12, 18):                        # first step of an episode
+            seen.append(np.asarray(s.info["ground"]["yaw"]))
+            z = np.asarray(jax.vmap(env.paw_z)(s.pipeline_state, s.info))
+            assert z.min() > PAW_R - 0.003 and z.max() < PAW_R + 0.02, z
+            assert np.isfinite(np.asarray(s.obs["state"])).all() and np.abs(np.asarray(s.pipeline_state.qd)).max() < 30
+    assert all((np.abs(a - b) > 1e-6).all() for a, b in zip(seen, seen[1:]))
+
+
+def test_firmware_export_refuses(monkeypatch):
+    from bittle_rl_controller import evaluate
+    cfg = _cfg()
+    monkeypatch.setattr(evaluate, "load_run", lambda *a, **k: (cfg, "", ""))
+    with pytest.raises(ValueError, match="firmware can't run"):
+        export.build_pack("x")

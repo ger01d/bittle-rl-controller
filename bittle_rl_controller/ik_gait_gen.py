@@ -213,8 +213,11 @@ def swing_heights(params, lift=None):
     return jp.stack([front, front, rear, rear])
 
 
-def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None):
-    """Global phase (cycles), the 9 (+ lean) gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order."""
+def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None, paw_x=0.0, paw_up=0.0, heights=None, pitch=None):
+    """Global phase (cycles), the 9 (+ lean) gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order.
+    paw_x, paw_up [cm, per leg]: paw corrections forward and up (leg shorter), in the air and on the ground.
+    heights: swing height per leg instead of swing_heights(). pitch [rad, + = nose down]: the paw targets are turned back
+    by the body's pitch, so they stay below the shoulders / hips as seen from gravity."""
     if params.shape[0] > N_PARAMS:          # lean forward / backward: the body moves over the paws
         centre_x = centre_x - params[N_PARAMS]
     if params.shape[0] > N_PARAMS + 1:      # lean sideways: lower on one side
@@ -222,9 +225,12 @@ def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None):
     p = phase + jp.asarray(offsets)
     lon, ver = gait_path(p, params[7])
     L = params[0:4]
-    H = swing_heights(params, lift)
-    x = centre_x + L * lon
-    h = centre_h - H * ver
+    H = swing_heights(params, lift) if heights is None else heights
+    x = centre_x + L * lon + paw_x
+    h = centre_h - H * ver - paw_up
+    if pitch is not None:
+        c, s = jp.cos(pitch), jp.sin(pitch)
+        x, h = c * x + s * h, c * h - s * x
     q1, q2 = ik_2link(x, -h)
     deg = jp.stack([jp.degrees(q1) - 90.0, jp.degrees(q2) + 90.0], axis=-1)   # (4, 2)
     return deg.reshape(8)
@@ -294,6 +300,26 @@ def params_ff_residual(v_cmd, yaw_cmd, a, drop=None, s_min=S_MIN):
     p = p.at[6].set(ff[6] * (1.0 + a[6] * RESIDUAL[6]))
     lo, hi = _bounds(n)
     return jp.clip(p, lo.at[7].set(s_min), hi)
+
+
+N_PAW_ACTIONS = 12                      # model.ik_mode "paws": paw_x 4, paw_up 4, phase shifts 4
+
+
+def correction_step(prev, a, max_corr, dt, full_range_s):
+    """Rate-limited corrections toward a * max_corr: -max .. +max in full_range_s."""
+    step = 2.0 * max_corr * dt / full_range_s
+    return prev + jp.clip(jp.clip(a, -1.0, 1.0) * max_corr - prev, -step, step)
+
+
+def paw_mode_heights(params, swing_h, lift, lift_max):
+    """Swing height per leg [cm] for ik_mode "paws": swing_h = (front, rear) at lift 0, and at full lift the same height
+    as in the other mode (front FF_H + LIFT_GAIN * lift_max). Follows params[4], [5]: grows from 0 at the start, and the
+    rear gets flatter with the lowered body."""
+    front, rear = swing_h[0] * params[4] / FF_H[0], swing_h[1] * params[5] / FF_H[1]
+    if lift is not None:
+        front = front + lift * max(FF_H[0] + LIFT_GAIN[0] * lift_max - swing_h[0], 0.0) / lift_max
+        rear = jp.minimum(rear + LIFT_GAIN[1] * lift, max(LIFT_H_REAR_MAX, swing_h[1]))
+    return jp.stack([front, front, rear, rear])
 
 
 def phase_shift_step(prev, a, max_shift, dt, full_range_s):

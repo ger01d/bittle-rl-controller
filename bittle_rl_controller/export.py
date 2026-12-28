@@ -66,11 +66,11 @@ class PolicyPack:
 
 
 # --------------------------------------------------------------------------- gather
-def firmware_constants(xml_path, default_pose_deg, joint_range_deg):
+def firmware_constants(xml_path, default_pose_deg, joint_range_deg, period=0.02):
     """Constants of the firmware observation/actuator model, from env.py, the run's MJCF and the
     run's default pose / joint range."""
     from . import physics
-    from .env import ANG_FACTOR, BOUND_ANG_DEG, JOINT_MAX_DEG, JOINT_MIN_DEG, JOINT_VEL_MAX, PERIOD, check_pose_range
+    from .env import ANG_FACTOR, BOUND_ANG_DEG, JOINT_MAX_DEG, JOINT_MIN_DEG, JOINT_VEL_MAX, check_pose_range
 
     pose_deg, range_deg = check_pose_range(default_pose_deg, joint_range_deg)
 
@@ -100,7 +100,7 @@ def firmware_constants(xml_path, default_pose_deg, joint_range_deg):
         "sim_damping": damping.pop(),
         "sim_frictionloss": fric.pop(),
         "sim_dt": float(m.opt.timestep),
-        "sim_nframes": int(round(PERIOD / m.opt.timestep)),
+        "sim_nframes": int(round(period / m.opt.timestep)),
         "sim_inertia": np.array([inertia[n]["link"] + inertia[n]["armature"] for n in physics.JOINT_NAMES]),
     }
 
@@ -118,6 +118,8 @@ def build_pack(run_dir, ckpt=None):
     if cfg["network"]["activation"] != "leaky_relu":
         raise ValueError(f"firmware implements leaky_relu only, run used {cfg['network']['activation']}")
     c, mdl = cfg["command"], cfg["model"]
+    if mdl.get("ik_mode", "params") != "params" or float(mdl.get("control_hz", 50)) != 50:
+        raise ValueError(f"the firmware can't run model.ik_mode {mdl.get('ik_mode')} / control_hz {mdl.get('control_hz')} yet")
     if abs(float(c["obs_scale"]) - fm.CMD_OBS_SCALE) > 1e-9:
         raise ValueError(f"command.obs_scale {c['obs_scale']} != firmware CMD_OBS_SCALE {fm.CMD_OBS_SCALE}")
     if abs(float(c["yaw_obs_scale"]) - fm.YAW_OBS_SCALE) > 1e-9:

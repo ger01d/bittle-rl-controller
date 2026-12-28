@@ -1,0 +1,13 @@
+# bittle_rough with 50 control steps per second, to see what the faster control brings. Same servo dead time.
+extends: bittle_rough.yaml
+description: "bittle_rough_50hz: as bittle_rough with 50 Hz"
+model:
+  control_hz: 50
+  timestep: 0.004
+  act_delay_ms: 8.0
+ppo:
+  num_timesteps: 60000000
+  episode_length: 250
+  unroll_length: 20
+  discounting: 0.97
+  gae_lambda: 0.95

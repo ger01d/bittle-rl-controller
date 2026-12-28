@@ -37,10 +37,10 @@ LEGS_G = 4 * (5.0 + 17.5)                        # the four legs [g] as in bittl
 # Values written in model/bittle.xml (= config.DEFAULTS["model"])
 _MODEL_DEFAULTS = {"kp": 0.661, "forcerange": 0.3, "damping": 0.01719, "armature": 0.00005, "frictionloss": 0.02,
                    "battery_pos": [0.0056, -0.0056, -0.015], "paw_friction": 0.58, "floor_friction": 0.58,
-                   "body_mass_g": 101.0, "battery_mass_g": 58.0, "cog_offset_mm": [0.0, 0.0]}
+                   "body_mass_g": 101.0, "battery_mass_g": 58.0, "cog_offset_mm": [0.0, 0.0], "timestep": 0.004}
 
 
-def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
+def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
     """MJCF text of the robot model for a config's `model` section.
 
     Defaults (config.DEFAULTS["model"]) return the file unchanged. Otherwise the joint default
@@ -52,6 +52,8 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     battery_mass_g the battery; cog_offset_mm [front-back, sideways (+ = left)] moves the battery so that the
     whole robot's centre of gravity moves by that much. No explicit inertial: brax merges the battery body into
     the main body (brax.io.mjcf._fuse_bodies), and an explicit inertial would make MuJoCo drop its mass.
+    terrain: one plane per paw (ground_LF ..), touched by that paw only; "floor" carries the rest. The env moves them
+    (terrain.py); without the env they are one flat floor.
     """
     import re
     with open(xml_path) as f:
@@ -59,7 +61,7 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     mc = dict(_MODEL_DEFAULTS)
     mc.update({k: v for k, v in (model_cfg or {}).items() if k in _MODEL_DEFAULTS})
     flex, knee = _flex_joints(model_cfg or {}), _knee_joint(model_cfg or {})
-    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee:
+    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee and not terrain:
         return text
 
     def sub(pattern, repl):
@@ -77,6 +79,15 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     fl = f'friction="{g(mc["floor_friction"])} 0.005 0.0001"'      # MuJoCo's default torsional / rolling values
     sub(r'<geom contype="2" conaffinity="1" friction="[^"]*" ', f'<geom contype="2" conaffinity="1" {fl} ')
     sub(r'<geom name="floor" friction="[^"]*" ', f'<geom name="floor" {fl} ')
+    if float(mc["timestep"]) != _MODEL_DEFAULTS["timestep"]:
+        sub(r'<option timestep="[^"]*"', f'<option timestep="{g(mc["timestep"])}"')
+    if terrain:
+        planes = ""
+        for k, leg in enumerate(LEGS):
+            planes += (f'    <geom name="ground_{leg}" {fl} size="0 0 0.05" type="plane" rgba="0 0 0 0" '
+                       f'contype="{4 << k}" conaffinity="0"/>\n')
+            sub(f'<geom class="paw" name="paw_{leg}"/>', f'<geom class="paw" name="paw_{leg}" contype="0" conaffinity="{4 << k}"/>')
+        sub(r'(    <geom name="floor" [^>]*/>\n)', lambda m: m[1] + planes)
     sub(r'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="[^"]*"',
         f'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="{g(mc["battery_mass_g"] * 0.001)}"')
     box_g = float(mc["body_mass_g"]) - 4 * SERVO_G

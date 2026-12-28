@@ -6,6 +6,7 @@
 |---|---|
 | `bittle_rl_controller/env.py` | Brax / MuJoCo-MJX environment: IK gait layer, commands, rewards, observations |
 | `bittle_rl_controller/ik_gait_gen.py` | gait generator: feed-forward gait, foot path, 2-link IK |
+| `bittle_rl_controller/terrain.py` | slopes and rough ground for training |
 | `bittle_rl_controller/config.py` | all settings with their defaults (robot model = `bittle.xml`) |
 | `bittle_rl_controller/train.py` | PPO training (Brax), checkpoints, early stop |
 | `bittle_rl_controller/symmetry.py` | mirror-symmetry loss |
@@ -203,6 +204,26 @@ The tests compare these three:
   rollout through it, without and with body height.
 * `test_baseline_trace.py` checks that the env still reproduces the environment `bittle_walk` was
   trained in; `test_model.py` that each config rebuilds the model of its pretrained run.
+
+## Rough ground, 240 Hz (simulation only)
+
+`configs/bittle_rough.yaml` and, for comparison, `bittle_rough_50hz.yaml`. No policy has been trained with them yet, and the
+firmware can't run one yet (`export.py` refuses).
+
+* **Ground** (`terrain.py`): 25 % flat, 25 % slopes up to 10°, 25 % rough up to 1 cm (bumps, paving, cables), 25 % both. New for
+  every episode, in a random direction, and harder or easier depending on how the last episode went
+  (`terrain.curriculum`). Every paw gets its own plane, moved under it before every physics step.
+* **12 policy outputs** (`model.ik_mode: paws`), after Lee et al. 2020 (ANYmal, arXiv 2010.11251), with two instead of three
+  directions per paw because Bittle has no sideways joint. The gait itself comes from the command.
+
+  | Outputs | What | Range |
+  |---|---|---|
+  | 0–3 | paw forward / back (LF RF LB RB), also on the ground | ±2 cm |
+  | 4–7 | paw up / down, also on the ground | ±2 cm |
+  | 8–11 | phase shift per leg | ±10 % of a cycle |
+
+* **Dead time** 8 ms instead of 40: an estimated 5 ms in the servo and about 3 ms for computing and the servo pulse.
+* The body may roll on a side slope: anything between level and parallel to the ground costs nothing.
 
 ## Robot model
 

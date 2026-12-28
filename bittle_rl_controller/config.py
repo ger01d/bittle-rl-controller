@@ -35,6 +35,7 @@ DEFAULTS = {
         "fac_slew": 0.016,             # commanded joint speed above slew_limit_deg_s, squared
         "slew_limit_deg_s": 900.0,
         "fac_ik_smooth": 5.0,          # squared step change of the applied gait parameters
+        "fac_paw_smooth": 1.0,         # the same for the paw corrections (model.ik_mode "paws")
         # Termination
         "fallen_up_threshold": 0.0,    # body up-vector z below this = fallen
         "fall_cost": 20.0,             # reward on the falling step (not * dt; ~ a good episode)
@@ -101,7 +102,10 @@ DEFAULTS = {
         # Centre of gravity of the whole robot: moved by U(+- this) [front-back, sideways] in mm, drawn
         # once per episode (the body's mass moves). The policy does not see it. [0, 0] = off.
         "cog_rand_mm": [0.0, 0.0],
+        "control_hz": 50,              # control steps per second (the firmware runs 50)
+        "timestep": 0.004,             # physics step [s]; a whole number of them must fit into a control step
         "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
+        "act_delay_ms": None,          # the same in ms, rounded to physics steps; replaces act_delay_steps if set
         "joint_vel_obs": "firmware",   # "firmware": joint-velocity obs from the firmware's actuator
                                        # model of the commands (as on the robot) | "sim": true velocity
         # Default stance [deg] and action range, env joint order [LFs, LFe, RFs, RFe, LBh, LBk, RBh, RBk]
@@ -113,8 +117,29 @@ DEFAULTS = {
         "ik_phase_shift_rate_s": 0.3,  # time for a shift to move through its full range [s]
         "ik_lean": 0,                  # balance parameters of the gait: 0 none, 1 lean forward/backward (paws
                                        # shift +-1.5 cm), 2 + lean sideways (one side +-1 cm lower); firmware IK_LEAN
+        # "params": the policy corrects the 9 (+ lean) gait parameters and the 4 phase shifts.
+        # "paws": the gait parameters come from the command only; the policy moves every paw forward / back and up / down
+        # (also on the ground) and shifts its phase: 4 + 4 + 4 = 12 outputs. Not in the firmware yet.
+        "ik_mode": "params",
+        "ik_paw_range_cm": 2.0,        # "paws": largest paw correction, both directions
+        "ik_paw_rate_s": 0.15,         # time for a paw correction to move through its full range [s]
+        "ik_swing_h_cm": [1.5, 2.0],   # "paws": normal swing height front, rear (R2 still ends at the same height)
+        "ik_level": False,             # "paws": paw targets are turned back by the body's pitch, so the paws stay below
+                                       # the shoulders / hips as seen from gravity (the "horizontal frame" of Lee et al.)
         "ik_swing_min": 0.2,           # lowest swing fraction (share of the cycle a paw is in the air); the servos
                                        # need ~0.15 s for a high step up and down (firmware IK_S_MIN)
+    },
+    "terrain": {                       # uneven ground (terrain.py), new for every episode
+        "enabled": False,
+        "slope_max_deg": 10.0,         # steepest hill (difficulty 1)
+        "bump_max_cm": 1.0,            # highest roughness (difficulty 1); in 5 levels
+        # Difficulty per env, 0 .. 1: after an episode without a fall and with most of the commanded way it goes up by
+        # level_step, after a fall or little progress down; above 1 it starts again anywhere (Lee et al. 2020 adapt
+        # the ground too: fixed random ground trained clearly worse). false: random difficulty (evaluation).
+        "curriculum": True,
+        "level_start": 0.3,            # first difficulty: U(0, this)
+        "level_step": 0.1,
+        "shares": [0.25, 0.25, 0.25, 0.25],   # flat, slope, rough, slope + rough
     },
     "ppo": {
         "num_timesteps": 60_000_000,
@@ -129,6 +154,7 @@ DEFAULTS = {
         "learning_rate": 3e-4,
         "entropy_cost": 0.005,
         "discounting": 0.97,
+        "gae_lambda": 0.95,            # brax's default
         "normalize_observations": False,
         "num_evals": 13,
         "num_eval_envs": 128,
