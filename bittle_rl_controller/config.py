@@ -106,6 +106,11 @@ DEFAULTS = {
         "timestep": 0.004,             # physics step [s]; a whole number of them must fit into a control step
         "act_delay_steps": 2,          # dead time of the joint targets, control steps (20 ms each)
         "act_delay_ms": None,          # the same in ms, rounded to physics steps; replaces act_delay_steps if set
+        # What a real Bittle does not have exactly; new for every episode, 0 = off. The policy does not see the values.
+        "servo_strength_rand": 0.0,    # torque and top speed of all servos times U(1 +- this) (battery voltage)
+        "tilt_bias_deg": 0.0,          # constant error of the measured roll and pitch, U(+- this)
+        "tilt_noise_deg": 0.0,         # noise of roll and pitch, standard deviation
+        "gyro_noise": 0.0,             # noise of the roll / pitch rates, standard deviation [rad/s]
         "joint_vel_obs": "firmware",   # "firmware": joint-velocity obs from the firmware's actuator
                                        # model of the commands (as on the robot) | "sim": true velocity
         # Default stance [deg] and action range, env joint order [LFs, LFe, RFs, RFe, LBh, LBk, RBh, RBk]
@@ -140,6 +145,10 @@ DEFAULTS = {
         "level_start": 0.3,            # first difficulty: U(0, this)
         "level_step": 0.1,
         "shares": [0.25, 0.25, 0.25, 0.25],   # flat, slope, rough, slope + rough
+        "p_between_plates": 0.5,       # paving: share of starts along a row with the joint under the middle of the body,
+                                       # so that the left and right paws walk on plates of different height
+        "grip": [],                    # [min, max] friction of paws and ground, new for every episode; [] = the model's.
+                                       # Slopes stay below 0.6 * grip (tangent), where Bittle can still stand
     },
     "ppo": {
         "num_timesteps": 60_000_000,

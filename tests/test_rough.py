@@ -40,7 +40,7 @@ def test_surface_heights(terrain):
     steep = np.degrees(np.arccos(np.asarray(n[:, 2])))
     assert np.percentile(steep, 90) == pytest.approx(10.0, abs=0.1) and steep.min() < 0.5       # slopes and flat parts
     assert 0.15 < float(z.max() - z.min()) < 0.20
-    for kind in range(3):                              # full roughness: the highest point 1 cm, the paw sinks into no gap deeper
+    for kind in range(4):                              # full roughness: the highest point 1 cm, the paw sinks into no gap deeper
         rough = Terrain.make(rough=1.0, patch=kind * LEVELS + LEVELS - 1)
         z = np.asarray(jax.vmap(lambda p: terrain.paw(rough, p))(jp.asarray(np.random.default_rng(1).uniform(0, 1.44, (20000, 2)), jp.float32)))
         assert -1e-6 <= z.min() and 0.0085 < z.max() <= 0.0101
@@ -156,3 +156,47 @@ def test_firmware_export_refuses(monkeypatch):
     monkeypatch.setattr(evaluate, "load_run", lambda *a, **k: (cfg, "", ""))
     with pytest.raises(ValueError, match="firmware can't run"):
         export.build_pack("x")
+
+
+def test_left_and_right_paws_on_different_plates():
+    """Paving with p_between_plates = 1: along a joint between a high and a low row, for the whole way."""
+    cfg = dict(config.DEFAULTS["terrain"], bump_max_cm=2.0, p_between_plates=1.0, shares=[0, 0, 1, 0], grip=[0.3, 0.8])
+    t = Terrain(cfg)
+    g = jax.vmap(lambda k: t.sample(k, jp.array(1.0)))(jax.random.split(jax.random.PRNGKey(0), 3000))
+    kind = np.asarray(g["patch"]) // LEVELS
+    side = jp.array([[0.05, 0.0325], [0.05, -0.0325]])
+    diff = np.asarray(jax.vmap(lambda one: jax.vmap(lambda x: t.paw(one, side[0] + jp.array([x, 0.0])) - t.paw(one, side[1] + jp.array([x, 0.0])))(
+        jp.linspace(0.0, 1.0, 21)))(g))
+    for k in (1, 3):
+        d = np.abs(diff[kind == k])
+        assert d.mean() > 0.008 and np.median(d) > 0.008, (k, d.mean())
+    assert 0.3 <= float(g["grip"].min()) and float(g["grip"].max()) <= 0.8
+
+
+def test_no_slope_too_slippery_to_stand_on():
+    t = Terrain(dict(config.DEFAULTS["terrain"], slope_max_deg=20.0, grip=[0.3, 0.8], shares=[0, 1, 0, 1]))
+    g = jax.vmap(lambda k: t.sample(k, jp.array(1.0)))(jax.random.split(jax.random.PRNGKey(1), 3000))
+    assert float((g["slope"] / g["grip"]).max()) <= 0.6 + 1e-6
+    assert np.degrees(np.arctan(float(g["slope"].max()))) == pytest.approx(20.0, abs=0.1)
+
+
+def test_changing_grip_servos_and_sensor(tmp_path):
+    """The policy gets the disturbed tilt, the critic the true one; grip and servo strength change with the episode."""
+    from brax.envs.wrappers import training
+    env = _env(tmp_path, _cfg("bittle_rough_hard"))
+    w = training.wrap(env, episode_length=5, action_repeat=1)
+    s, step, strength, grip = w.reset(jax.random.split(jax.random.PRNGKey(0), 16)), jax.jit(w.step), [], []
+    sizes = env.observation_size
+    assert (s.obs["state"].shape[1], s.obs["privileged_state"].shape[1]) == (sizes["state"], sizes["privileged_state"]) == (40, 94)
+    for k in range(9):
+        s = step(s, jp.zeros((16, 12)))
+        if k in (1, 6):                                # in two different episodes
+            pol, crit = np.asarray(s.obs["state"]), np.asarray(s.obs["privileged_state"])
+            np.testing.assert_array_equal(pol[:, 6:], crit[:, 6:40])
+            off = np.degrees(2 * np.abs(pol[:, 1:3] - crit[:, 1:3]))
+            assert 0.2 < off.mean() < 2.0 and off.max() < 4.0
+            strength.append(np.asarray(s.info["real"]["strength"]))
+            grip.append(np.asarray(s.info["ground"]["grip"]))
+    for v, lo, hi in ((strength, 0.85, 1.15), (grip, 0.3, 0.8)):
+        assert all((x >= lo - 1e-6).all() and (x <= hi + 1e-6).all() for x in v) and np.ptp(v[0]) > 0.05
+        assert (np.abs(v[0] - v[1]) > 1e-6).any()

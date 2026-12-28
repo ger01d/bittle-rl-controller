@@ -182,7 +182,9 @@ class BittleEnv(Env):
                  cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, servo_error_deg: float = 0.0,
                  cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params",
                  ik_paw_range_cm: float = 2.0, ik_paw_rate_s: float = 0.15,
-                 ik_swing_h_cm=(1.5, 2.0), ik_level: bool = False, terrain=None, ground=None, **reward):
+                 ik_swing_h_cm=(1.5, 2.0), ik_level: bool = False,
+                 servo_strength_rand: float = 0.0, tilt_bias_deg: float = 0.0, tilt_noise_deg: float = 0.0,
+                 gyro_noise: float = 0.0, terrain=None, ground=None, **reward):
         """cmd_schedule: [(t_s, vx[, curvature[, drop_cm[, lift_cm]]]), ...] piecewise-constant command
         over episode time instead of random sampling (evaluation, video, export).
         Random commands: vx ~ U(cmd_vx_range), curvature ~ U(+-cmd_curv_max) (0 with cmd_p_straight),
@@ -327,6 +329,11 @@ class BittleEnv(Env):
         self._joint_qpos_ids = jp.array(m.jnt_qposadr[servo])
         self._joint_qvel_ids = jp.array(m.jnt_dofadr[servo])
         self._servo_error = float(np.radians(servo_error_deg))
+        self._strength_rand = float(servo_strength_rand)
+        self._sensor_err = np.array([np.radians(tilt_bias_deg), np.radians(tilt_noise_deg), gyro_noise], float)
+        self._real_on = self._strength_rand > 0.0 or bool((self._sensor_err > 0).any())
+        if not 0.0 <= self._strength_rand < 1.0 or (self._sensor_err < 0).any():
+            raise ValueError("model.servo_strength_rand must be within 0 .. 1, tilt_bias_deg / tilt_noise_deg / gyro_noise >= 0")
         self._cog_rand = np.array(cog_rand_mm, float)
         if self._cog_rand.shape != (2,) or (self._cog_rand < 0).any():
             raise ValueError("model.cog_rand_mm: two values >= 0, [front-back, sideways]")
@@ -353,8 +360,10 @@ class BittleEnv(Env):
     def observation_size(self) -> Dict[str, int]:
         n_corr = 8 if self._paw_mode else self._ik_npar
         n_pol = 22 + n_corr + 2 + 4 + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41 (+ lean)
-        # 82 (+ 2: centre of gravity, + 7: paw heights over the ground, slope, roughness)
-        return {"state": n_pol, "privileged_state": n_pol + 43 + 2 * int(self._cog_on) + 7 * int(self._terrain is not None)}
+        # 82 (+ 2: centre of gravity, + 7: paw heights over the ground, slope, roughness, + 1: grip, + 1: servo strength)
+        grip = int(self._terrain is not None and bool(self._terrain.grip))
+        return {"state": n_pol, "privileged_state": n_pol + 43 + 2 * int(self._cog_on) + 7 * int(self._terrain is not None)
+                + grip + int(self._strength_rand > 0.0)}
 
     @property
     def action_size(self) -> int:
@@ -547,7 +556,8 @@ class BittleEnv(Env):
                             swing_ema=jp.full(4, 0.25), t_since=jp.zeros(4), joint_amp=jp.zeros(8),
                             joint_mean=jp.zeros(8), cmd=cmd_obs,
                             joint_vel=jp.zeros(8) if self._fw_vel_obs else None, drop=drop_info.get("drop"),
-                            lift=lift_info.get("lift"), cog=jp.zeros(2) if self._cog_on else None, ground=ground)
+                            lift=lift_info.get("lift"), cog=jp.zeros(2) if self._cog_on else None, ground=ground,
+                            real={"strength": jp.array(1.0), "tilt": jp.zeros(2), "key": rng} if self._real_on else None)
         info = {
             "step_counter": jp.array(0, dtype=jp.int32),
             # read by brax PPO (bootstrap_on_timeout); kept 0 as in the baseline training, so
@@ -578,6 +588,8 @@ class BittleEnv(Env):
         info.update(ik_info)
         if self._servo_error > 0.0:        # own random key; drawn anew at the first step of an episode
             info["servo_rng"], info["servo_error"] = jax.random.fold_in(rng, 17), jp.zeros(self._n_joints)
+        if self._real_on:
+            info["real_rng"], info["real"] = jax.random.fold_in(rng, 29), {"strength": jp.array(1.0), "tilt": jp.zeros(2)}
         if self._cog_on:
             info["cog_rng"], info["cog_mm"] = jax.random.fold_in(rng, 19), jp.zeros(2)
         zero = jp.array(0.0)
@@ -732,12 +744,27 @@ class BittleEnv(Env):
             cog = jp.where(first_step, self._cog_rand * jax.random.uniform(c_key, (2,), minval=-1.0, maxval=1.0), state.info["cog_mm"])
             model_info["cog_rng"], model_info["cog_mm"] = c_rng, cog
             sys = self._shift_cog(cog)
+        real = None
+        if self._real_on:                  # servo strength and tilt error of this episode, noise of this step
+            r_rng, r_s, r_t, r_n = jax.random.split(state.info["real_rng"], 4)
+            old = state.info["real"]
+            real = {"strength": jp.where(first_step, 1.0 + self._strength_rand * jax.random.uniform(r_s, (), minval=-1.0, maxval=1.0), old["strength"]),
+                    "tilt": jp.where(first_step, self._sensor_err[0] * jax.random.uniform(r_t, (2,), minval=-1.0, maxval=1.0), old["tilt"])}
+            model_info["real_rng"], model_info["real"] = r_rng, real
+            if self._strength_rand > 0.0:  # torque limit and gain together: top speed = torque limit / damping
+                sys = sys.tree_replace({"actuator_forcerange": jp.asarray(sys.actuator_forcerange) * real["strength"],
+                                        "actuator_gainprm": jp.asarray(sys.actuator_gainprm) * real["strength"],
+                                        "actuator_biasprm": jp.asarray(sys.actuator_biasprm) * real["strength"]})
+            real = dict(real, key=r_n)
 
         ground, ground_info = None, {}
         if self._terrain is not None:
             ground, paws, sim_state, way, ground_info = self._ground_step(state.info, first_step, sim_state)
             sim_state = sim_state.replace(site_xpos=sim_state.site_xpos.at[self._paw_site_ids].set(paws))
             ep["prev_paw_pos"] = jp.where(first_step, paws, ep["prev_paw_pos"])
+            if self._terrain.grip:         # the higher friction of two touching geoms counts: set all of them
+                fr = jp.asarray(sys.geom_friction)
+                sys = sys.tree_replace({"geom_friction": fr.at[:, 0].set(ground["grip"])})
 
         def body(s, sub_target):
             s_sys = sys
@@ -818,7 +845,7 @@ class BittleEnv(Env):
                             prev_paw_pos=ep["prev_paw_pos"], swing_ema=swing_ema, t_since=t_since,
                             joint_amp=jp.sqrt(joint_var_ema + 1e-8), contact=contact,
                             joint_mean=joint_mean_ema, cmd=cmd_next, psi_ref=psi_next, joint_vel=fw_vel,
-                            drop=drop_next, lift=lift_next, cog=cog, ground=ground)
+                            drop=drop_next, lift=lift_next, cog=cog, ground=ground, real=real)
 
         new_info = dict(state.info)
         new_info.update({
@@ -890,7 +917,7 @@ class BittleEnv(Env):
 
     def _get_obs(self, sim_state, joint_angs_norm, last_action, air_time=None, prev_paw_pos=None,
                  swing_ema=None, t_since=None, joint_amp=None, contact=None, joint_mean=None, cmd=None,
-                 psi_ref=None, joint_vel=None, drop=None, lift=None, cog=None, ground=None) -> Dict[str, jp.ndarray]:
+                 psi_ref=None, joint_vel=None, drop=None, lift=None, cog=None, ground=None, real=None) -> Dict[str, jp.ndarray]:
         """Policy observation (39; 40 with the body height, 41 with the higher steps too) and privileged critic
         observation (+ 43; + 2 more with a random centre of gravity: offset / range)."""
         if air_time is None:
@@ -917,6 +944,14 @@ class BittleEnv(Env):
                                      *([lift[None] / self._lift_max] if self._lift_on else []),
                                      jp.array([cmd[0] / self._cmd_obs_scale, yaw_obs])])
 
+        true_obs = policy_obs                                         # the critic gets the exact values
+        if real is not None:
+            k_t, k_g = jax.random.split(real["key"])
+            err = real["tilt"] + self._sensor_err[1] * jax.random.normal(k_t, (2,))
+            measured = _quat_multiply(body_quat, jp.array([1.0, err[0] / 2.0, err[1] / 2.0, 0.0]))
+            rates = jp.clip(body_angvel_scaled + ANG_FACTOR * self._sensor_err[2] * jax.random.normal(k_g, (2,)), -1.0, 1.0)
+            policy_obs = policy_obs.at[:6].set(jp.concatenate([measured / jp.linalg.norm(measured), rates]))
+
         body_linvel = sim_state.cvel[self._body_id, 3:6]
         paw_z = sim_state.site_xpos[self._paw_site_ids, 2]
         if ground is not None:
@@ -926,7 +961,7 @@ class BittleEnv(Env):
         paw_vel = (curr_paw_pos - prev_paw_pos) / self._dt
         paw_vel_xz = jp.concatenate([paw_vel[:, 0:1], paw_vel[:, 2:3]], axis=-1).flatten()
         privileged_obs = jp.concatenate([
-            policy_obs,
+            true_obs,
             jp.clip(body_linvel / BODY_LINVEL_MAX, -1.0, 1.0),       # 3
             paw_contacts,                                             # 4
             jp.clip(paw_vel_xz / PAW_VEL_MAX, -1.0, 1.0),             # 8
@@ -939,6 +974,8 @@ class BittleEnv(Env):
               if self._cog_on else []),                               # 2 (critic knows the centre of gravity)
             *([jp.clip(paw_z / 0.02, -1.0, 1.0), self._terrain.normal(ground, sim_state.xpos[self._body_id, :2])[:2] * 5.0,
                ground["rough"][None]] if ground is not None else []),  # 7 (critic knows the ground)
+            *([ground["grip"][None]] if ground is not None and self._terrain.grip else []),   # 1
+            *([(real["strength"][None] - 1.0) / self._strength_rand] if self._strength_rand > 0.0 else []),   # 1
         ])
         return {"state": policy_obs, "privileged_state": privileged_obs}
 
@@ -980,7 +1017,9 @@ def make_env(cfg, xml_path=None, **overrides):
               control_hz=mdl.get("control_hz", 50), act_delay_ms=mdl.get("act_delay_ms"), ik_mode=mdl.get("ik_mode", "params"),
               ik_paw_range_cm=mdl.get("ik_paw_range_cm", 2.0), ik_paw_rate_s=mdl.get("ik_paw_rate_s", 0.15),
               ik_swing_h_cm=mdl.get("ik_swing_h_cm", (1.5, 2.0)),
-              ik_level=mdl.get("ik_level", False),
+              ik_level=mdl.get("ik_level", False), servo_strength_rand=mdl.get("servo_strength_rand", 0.0),
+              tilt_bias_deg=mdl.get("tilt_bias_deg", 0.0), tilt_noise_deg=mdl.get("tilt_noise_deg", 0.0),
+              gyro_noise=mdl.get("gyro_noise", 0.0),
               terrain=cfg.get("terrain"))
     kw.update(overrides)
     return BittleEnv(xml_path=xml_path, **kw, **cfg["reward"])

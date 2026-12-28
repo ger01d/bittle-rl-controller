@@ -20,7 +20,8 @@ PAW_R = 0.006                 # paw radius [m] (model/bittle.xml)
 PATCH = 1.44                  # rough patches repeat after this length [m]
 CELL = 0.004                  # their grid [m]
 LEVELS = 5                    # roughness levels 1/5 .. 5/5 of bump_max_cm
-ROUGH = ("bumps", "paving", "cables")
+ROUGH = ("bumps", "paving", "cables", "small paving")
+PLATE = {"paving": 0.12, "small paving": 0.06}           # [m]; Bittle's left and right paws are 0.065 apart
 TILE = 3.0                    # one hill per tile [m]
 HILL_TOP, HILL_BORDER, HILL_SOFT = 0.35, 0.12, 0.015     # half width of the flat top, flat border, rounding [m]
 
@@ -36,15 +37,17 @@ def _patch(kind, h, seed, fine):
         z = gaussian_filter(rng.standard_normal((n, n)), 0.022 / fine, mode="wrap")
         lo, hi = np.percentile(z, [0.5, 99.5])
         return h * np.clip((z - lo) / (hi - lo), 0, 1)
-    if kind == "paving":                                  # stones of 12 cm at different heights, joints 8 mm
-        a = 0.12
+    if kind in PLATE:                                     # plates in rows along x, joints 8 mm
+        a = PLATE[kind]
+        m = int(round(PATCH / a))
         r = np.floor(Y / a + 1e-9).astype(int)
         u = X / a + 0.5 * (r % 2)
-        col = np.floor(u + 1e-9).astype(int) % 12
-        high = rng.uniform(0.25, 1.0, (12, 12))
-        high.flat[rng.integers(144)] = 1.0
+        col = np.floor(u + 1e-9).astype(int) % m
+        # high and low rows in turn: a joint between two rows has a high side and a low side
+        high = np.where(np.arange(m)[:, None] % 2 == 0, rng.uniform(0.5, 1.0, (m, m)), rng.uniform(0.0, 0.5, (m, m)))
+        high[2 * rng.integers(m // 2), rng.integers(m)] = 1.0
         joint = (np.abs(u - np.round(u)) * a < 0.004) | (np.abs(Y / a - np.round(Y / a)) * a < 0.004)
-        return np.where(joint, 0.0, h * high[r % 12, col])
+        return np.where(joint, 0.0, h * high[r % m, col])
     z = np.zeros((n, n))                                  # cables: rounded, 2 cm wide at the floor, straight or diagonal
     for k in range(10):
         slope = (0, 1, 0, -1, 0)[k % 5]
@@ -91,6 +94,10 @@ class Terrain:
         patches, mean = rough_patches(float(cfg["bump_max_cm"]))
         self.patches, self.mean = jp.asarray(patches), jp.asarray(mean)
         self.curriculum = bool(cfg.get("curriculum", False))
+        self.p_between = float(cfg.get("p_between_plates", 0.0))
+        self.grip = tuple(float(v) for v in cfg.get("grip") or ())
+        if self.grip and not (len(self.grip) == 2 and 0 < self.grip[0] <= self.grip[1]):
+            raise ValueError("terrain.grip: [min, max] > 0 or []")
         self.level_start, self.level_step = float(cfg.get("level_start", 0.3)), float(cfg.get("level_step", 0.1))
 
     def first_level(self, key):
@@ -107,36 +114,49 @@ class Terrain:
 
     def sample(self, key, level):
         """The ground of one episode, difficulty 0 .. 1."""
-        k = jax.random.split(key, 6)
+        k = jax.random.split(key, 9)
         group = jp.searchsorted(jp.asarray(np.cumsum(self.shares)[:3], jp.float32), jax.random.uniform(k[0], ()), side="right")
-        kind = jp.minimum((jax.random.uniform(k[1], ()) * 4).astype(int), 3)         # half bumps, a quarter paving, a quarter cables
-        kind = jp.array([0, 0, 1, 2])[kind]
+        kind = jp.minimum((jax.random.uniform(k[1], ()) * 5).astype(int), 4)         # 2/5 bumps, 1/5 each paving, small paving, cables
+        kind = jp.array([0, 0, 1, 2, 3])[kind]
         rough = jp.minimum((level * LEVELS).astype(int), LEVELS - 1)
         slope = self.slope_max * jp.clip(level + jax.random.uniform(k[2], (), minval=-0.1, maxval=0.1), 0.0, 1.0)
+        grip = jp.array(0.0)
+        if self.grip:                                      # more slippery with the level, never steeper than it can stand
+            grip = self.grip[1] - (self.grip[1] - self.grip[0]) * jp.maximum(level, 0.3) * jax.random.uniform(k[6], ())
+            slope = jp.minimum(slope, 0.6 * grip)
+        turn = jax.random.uniform(k[7], (), minval=-jp.pi, maxval=jp.pi)
+        at = jax.random.uniform(k[5], (2,)) * PATCH
+        plate = jp.array([PLATE.get(n, 0.0) for n in ROUGH])[kind]
+        between = (plate > 0.0) & (jax.random.uniform(k[8], ()) < self.p_between)
+        off = 0.01 * (2.0 * at[1] / PATCH - 1.0)           # along a row, the joint within 1 cm of the middle
+        on_joint = jp.array([at[0], jp.round(at[1] / jp.maximum(plate, 0.01)) * plate + off])
+        turn, at = jp.where(between, 0.0, turn), jp.where(between, on_joint, at)
         return self.make(jp.where((group == 1) | (group == 3), slope, 0.0), jp.where(group >= 2, 1.0, 0.0), kind * LEVELS + rough,
                          jax.random.uniform(k[3], (), minval=-jp.pi, maxval=jp.pi), jax.random.uniform(k[4], (2,)) * TILE,
-                         jax.random.uniform(k[5], (2,)) * PATCH)
+                         at, turn, grip)
 
     @staticmethod
-    def make(slope=0.0, rough=0.0, patch=0, yaw=0.0, hill_at=(0.0, 0.0), patch_at=(0.0, 0.0)):
-        """slope = tan(angle) of the hills, rough 0 / 1, patch = kind * LEVELS + level, yaw = direction of the field seen
-        from the start, hill_at / patch_at = where on the hill tile / rough patch the robot starts [m]."""
+    def make(slope=0.0, rough=0.0, patch=0, yaw=0.0, hill_at=(0.0, 0.0), patch_at=(0.0, 0.0), patch_yaw=None, grip=0.0):
+        """slope = tan(angle) of the hills, rough 0 / 1, patch = kind * LEVELS + level, yaw / patch_yaw = direction of the
+        hills / of the rough patch seen from the start (patch_yaw None: the same), hill_at / patch_at = where on the hill
+        tile / rough patch the robot starts [m], grip = friction (0: the model's)."""
         return {"slope": jp.asarray(slope, jp.float32), "rough": jp.asarray(rough, jp.float32), "patch": jp.asarray(patch, jp.int32),
                 "yaw": jp.asarray(yaw, jp.float32), "hill_at": jp.asarray(hill_at, jp.float32),
-                "patch_at": jp.asarray(patch_at, jp.float32)}
+                "patch_at": jp.asarray(patch_at, jp.float32), "grip": jp.asarray(grip, jp.float32),
+                "patch_yaw": jp.asarray(yaw if patch_yaw is None else patch_yaw, jp.float32)}
 
     @staticmethod
-    def _turn(g, xy):
-        c, s = jp.cos(g["yaw"]), jp.sin(g["yaw"])
+    def _turn(yaw, xy):
+        c, s = jp.cos(yaw), jp.sin(yaw)
         return jp.array([c * xy[0] - s * xy[1], s * xy[0] + c * xy[1]])
 
     def smooth(self, g, xy):
         """Height of the ground without the roughness [m]."""
-        return g["slope"] * _hill(self._turn(g, xy) + g["hill_at"])
+        return g["slope"] * _hill(self._turn(g["yaw"], xy) + g["hill_at"])
 
     def paw(self, g, xy):
         """How much higher the centre of a paw sits at xy than on the flat floor [m]."""
-        u = (self._turn(g, xy) + g["patch_at"]) / CELL
+        u = (self._turn(g["patch_yaw"], xy) + g["patch_at"]) / CELL
         i = jp.floor(u)
         f = u - i
         n = self.patches.shape[1]

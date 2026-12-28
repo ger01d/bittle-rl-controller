@@ -13,7 +13,8 @@
   `configs/bittle_step_64_48_32.yaml`.
 * **Rough ground and 240 Hz, simulation only:** `terrain.py` with slopes up to 10° and ground up to 1 cm rough, paw
   corrections instead of gait parameters (`model.ik_mode: paws`, 12 outputs), `model.control_hz`, `model.act_delay_ms`,
-  `ppo.gae_lambda`; configs `bittle_rough.yaml`, `bittle_rough_50hz.yaml`. Nothing trained yet, not in the firmware. Existing
+  `ppo.gae_lambda`; configs `bittle_rough.yaml`, `bittle_rough_50hz.yaml` and the harder
+  `bittle_rough_hard.yaml` (20°, 2 cm, changing grip, servo strength and sensor errors). Not in the firmware yet. Existing
   configs behave exactly as before.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
   15 more policy outputs (`configs/bittle_step_32_16.yaml`).

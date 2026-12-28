@@ -207,10 +207,16 @@ The tests compare these three:
 
 ## Rough ground, 240 Hz (simulation only)
 
-`configs/bittle_rough.yaml` and, for comparison, `bittle_rough_50hz.yaml`. No policy has been trained with them yet, and the
-firmware can't run one yet (`export.py` refuses).
+`configs/bittle_rough.yaml` (240 Hz), `bittle_rough_50hz.yaml` and `bittle_rough_hard.yaml` (50 Hz; slopes up to 20°, ground up
+to 2 cm rough). The firmware can't run these policies yet (`export.py` refuses).
 
-* **Ground** (`terrain.py`): 25 % flat, 25 % slopes up to 10°, 25 % rough up to 1 cm (bumps, paving, cables), 25 % both. New for
+Two runs of `bittle_rough_50hz` (60M steps, 9 minutes each on an L40S), the better one against `bittle_step` on 400 grounds at full
+difficulty (10°, 1 cm), same commands: no falls instead of 13; median 92 % instead of 83 % of the commanded way, on rough
+slopes 86 % instead of 65 %. On flat ground it rolls a little more (3.3° instead of 2.6°). Simulation only.
+
+* **Ground** (`terrain.py`): 25 % flat, 25 % slopes up to 10°, 25 % rough up to 1 cm (bumps, paving with 12 and 6 cm
+  plates, cables), 25 % both. High and low rows of plates alternate, and half of the paving starts run along the joint
+  between two rows, so that the left and right paws walk at different heights. New for
   every episode, in a random direction, and harder or easier depending on how the last episode went
   (`terrain.curriculum`). Every paw gets its own plane, moved under it before every physics step.
 * **12 policy outputs** (`model.ik_mode: paws`), after Lee et al. 2020 (ANYmal, arXiv 2010.11251), with two instead of three
@@ -223,6 +229,8 @@ firmware can't run one yet (`export.py` refuses).
   | 8–11 | phase shift per leg | ±10 % of a cycle |
 
 * **Dead time** 8 ms instead of 40: an estimated 5 ms in the servo and about 3 ms for computing and the servo pulse.
+* `bittle_rough_hard` also changes from episode to episode: grip 0.3–0.8 (`terrain.grip`), servo strength ±15 %, tilt error
+  ±1.5° and sensor noise (`model.servo_strength_rand`, `tilt_bias_deg`, `tilt_noise_deg`, `gyro_noise`).
 * The body may roll on a side slope: anything between level and parallel to the ground costs nothing.
 
 ## Robot model

@@ -46,7 +46,8 @@ def test_overrides_parse_json():
 # these values, which change nothing (or are not used).
 NEWER = {"reward": {"fac_paw_smooth": 1.0}, "ppo": {"gae_lambda": 0.95},
          "model": {"control_hz": 50, "timestep": 0.004, "act_delay_ms": None, "ik_mode": "params", "ik_paw_range_cm": 2.0,
-                   "ik_paw_rate_s": 0.15, "ik_swing_h_cm": [1.5, 2.0], "ik_level": False}}
+                   "ik_paw_rate_s": 0.15, "ik_swing_h_cm": [1.5, 2.0], "ik_level": False,
+                   "servo_strength_rand": 0.0, "tilt_bias_deg": 0.0, "tilt_noise_deg": 0.0, "gyro_noise": 0.0}}
 
 
 def _newer_keys(cfg, ref):
