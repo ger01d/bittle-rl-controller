@@ -41,7 +41,7 @@ _MODEL_DEFAULTS = {"kp": 0.661, "forcerange": 0.3, "damping": 0.01719, "armature
 _SOLVER_DEFAULTS = {"friction_cone": "pyramidal", "solver_steps": 4, "solver_ls_steps": 8, "impratio": 1.0, "contacts": "all"}
 
 
-def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
+def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False, walls=False):
     """MJCF text of the robot model for a config's `model` section.
 
     Defaults (config.DEFAULTS["model"]) return the file unchanged. Otherwise the joint default
@@ -54,7 +54,7 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
     whole robot's centre of gravity moves by that much. No explicit inertial: brax merges the battery body into
     the main body (brax.io.mjcf._fuse_bodies), and an explicit inertial would make MuJoCo drop its mass.
     terrain: one plane per paw (ground_LF ..), touched by that paw only; "floor" carries the rest. The env moves them
-    (terrain.py); without the env they are one flat floor.
+    (terrain.py); without the env they are one flat floor. walls: a second plane per paw (wall_LF ..) for edges and walls.
     """
     import re
     with open(xml_path) as f:
@@ -95,6 +95,9 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False):
         for k, leg in enumerate(LEGS):
             planes += (f'    <geom name="ground_{leg}" {fl} size="0 0 0.05" type="plane" rgba="0 0 0 0" '
                        f'contype="{4 << k}" conaffinity="0"/>\n')
+            if walls:      # out of reach (5 m below) until the env moves it
+                planes += (f'    <geom name="wall_{leg}" {fl} pos="0 0 -5" size="0 0 0.05" type="plane" rgba="0 0 0 0" '
+                           f'contype="{4 << k}" conaffinity="0"/>\n')
             sub(f'<geom class="paw" name="paw_{leg}"/>', f'<geom class="paw" name="paw_{leg}" contype="0" conaffinity="{4 << k}"/>')
         sub(r'(    <geom name="floor" [^>]*/>\n)', lambda m: m[1] + planes)
     sub(r'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="[^"]*"',

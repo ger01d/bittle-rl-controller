@@ -147,7 +147,8 @@ def train(cfg, run_dir):
     from .physics import build_model_xml
     snap_xml = os.path.join(snap, "bittle.xml")
     with open(snap_xml, "w") as f:
-        f.write(build_model_xml(cfg.get("model"), MODEL_XML, terrain=bool(cfg.get("terrain", {}).get("enabled"))))
+        f.write(build_model_xml(cfg.get("model"), MODEL_XML, terrain=bool(cfg.get("terrain", {}).get("enabled")),
+                                walls=bool(cfg.get("terrain", {}).get("walls"))))
     shutil.copy2(os.path.join(PKG_DIR, "env.py"), os.path.join(snap, "env.py"))
     record = dict(cfg, versions=_versions())
     with open(os.path.join(run_dir, "config.json"), "w") as f:

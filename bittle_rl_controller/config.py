@@ -153,6 +153,9 @@ DEFAULTS = {
         # level_step, after a fall or little progress down; above 1 it starts again anywhere (Lee et al. 2020 adapt
         # the ground too: fixed random ground trained clearly worse). false: random difficulty (evaluation).
         "curriculum": True,
+        # Real edges: paving and stairs stop a paw that arrives too low (a second, movable plane per paw). false: only the
+        # ground's height under each paw counts, so a low paw is lifted up through the edge. true also adds stairs.
+        "walls": False,
         "level_start": 0.3,            # first difficulty: U(0, this)
         "level_step": 0.1,
         "shares": [0.25, 0.25, 0.25, 0.25],   # flat, slope, rough, slope + rough

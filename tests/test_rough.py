@@ -8,7 +8,7 @@ import pytest
 
 from bittle_rl_controller import config, export, ik_gait_gen, physics, symmetry
 from bittle_rl_controller.env import make_env
-from bittle_rl_controller.terrain import LEVELS, PAW_R, Terrain
+from bittle_rl_controller.terrain import LEVELS, PAW_R, STAIRS, TREAD, Terrain
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -21,7 +21,8 @@ def _cfg(name="bittle_rough", **model):
 
 def _env(tmp_path, cfg, **kw):
     path = tmp_path / "bittle.xml"
-    path.write_text(physics.build_model_xml(cfg["model"], terrain=cfg["terrain"]["enabled"]))
+    path.write_text(physics.build_model_xml(cfg["model"], terrain=cfg["terrain"]["enabled"],
+                                            walls=cfg["terrain"]["walls"]))
     return make_env(cfg, xml_path=str(path), **kw)
 
 
@@ -268,3 +269,71 @@ def test_solver_settings_reach_the_model():
     cfg = _cfg("bittle_rough_hard", friction_cone="elliptic", solver_steps=6, solver_ls_steps=20, impratio=2.0)
     o = mujoco.MjModel.from_xml_string(physics.build_model_xml(cfg["model"])).opt
     assert (o.cone, o.iterations, o.ls_iterations, o.impratio) == (1, 6, 20, 2.0)
+
+
+# ---------------------------------------------------------------- terrain.walls
+@pytest.fixture(scope="module")
+def solid():
+    return Terrain(dict(config.DEFAULTS["terrain"], walls=True, bump_max_cm=2.0))
+
+
+def _stairs(**kw):
+    return Terrain.make(rough=1.0, patch=STAIRS * LEVELS + LEVELS - 1, **kw)
+
+
+def test_walls_and_edges_next_to_a_paw(solid):
+    """2 cm steps along x, the first edge at x = TREAD."""
+    def wall(x, z, **kw):
+        paw = jp.array([[x, 0.05, z]] * 4, jp.float32)
+        pos, quat = solid.planes(_stairs(**kw), paw, jp.zeros(3))
+        assert pos.shape == (9, 3) and quat.shape == (9, 4)
+        n = jax.vmap(lambda q: jp.array([2 * (q[1] * q[3] + q[0] * q[2]), 2 * (q[2] * q[3] - q[0] * q[1]), 1 - 2 * (q[1] ** 2 + q[2] ** 2)]))(quat)
+        return float(pos[0, 2]), float((paw[0] - pos[5]) @ n[5]), np.asarray(n[5])
+    ground, gap, n = wall(TREAD - 0.007, 0.012)                  # below the edge: a wall 7 mm in front
+    assert ground == pytest.approx(0.0, abs=1e-3) and gap == pytest.approx(0.007, abs=1e-3) and n[0] < -0.99
+    ground, gap, n = wall(TREAD - 0.004, 0.024)                  # above it: the edge, diagonally below the paw
+    assert gap == pytest.approx(np.hypot(0.004, 0.004), abs=1.5e-3) and n[0] < -0.5 and n[2] > 0.5
+    ground, gap, n = wall(TREAD + 0.03, 0.03)                    # on the step: its top, no wall near
+    assert ground == pytest.approx(0.02, abs=1e-4) and gap > 1.0
+    _, gap, n = wall(0.05, 0.012)                                # middle of the lowest step
+    assert gap > 1.0 and n[2] == pytest.approx(1.0)
+    turned = np.pi / 2                                           # the same edge seen from a turned start
+    pos, quat = solid.planes(_stairs(patch_yaw=turned), jp.array([[0.05, -(TREAD - 0.007), 0.012]] * 4, jp.float32), jp.zeros(3))
+    assert float(pos[5, 1]) == pytest.approx(-TREAD, abs=1e-3)
+
+
+def test_a_low_paw_does_not_pass_a_step(tmp_path):
+    """Bittle pushed against a 2 cm step with its paws on the ground: they stay in front of it."""
+    cfg = _cfg("bittle_rough_walls")
+    env = _env(tmp_path, cfg, cmd_schedule=[(0.0, 0.2, 0.0)], ground=_stairs(patch_at=(TREAD - 0.09, 0.0)))
+    s = jax.jit(env.reset)(jax.random.PRNGKey(0))
+    step = jax.jit(env.step)
+    s = step(s, jp.zeros(env.action_size))
+    front = []
+    for _ in range(25):
+        st = s.pipeline_state
+        s = s.replace(pipeline_state=st.replace(qvel=st.qvel.at[0].set(0.25), qd=st.qd.at[0].set(0.25)))
+        s = step(s, jp.zeros(env.action_size))
+        front.append([(float(p[0]), float(p[2])) for p in s.pipeline_state.site_xpos[:2]])
+    low_inside = sum(x > 0.09 + 0.004 and z < 0.02 + PAW_R - 0.004 for f in front for x, z in f)   # in the step, below its top
+    assert max(x for f in front for x, _ in f) > 0.075           # it got there
+    assert low_inside == 0
+
+
+def test_body_plane_never_above_the_ground_under_a_paw(solid):
+    rng = np.random.default_rng(2)
+    for kind in range(5):
+        g = Terrain.make(np.tan(np.radians(15.0)), 1.0, kind * LEVELS + LEVELS - 1, yaw=0.4, hill_at=(0.6, 1.5))
+        body = np.array([*rng.uniform(-1, 1, 2), 0.3])
+        paws = np.concatenate([body[:2] + np.array([[0.05, 0.03], [0.05, -0.03], [-0.05, 0.03], [-0.05, -0.03]]), np.full((4, 1), 0.3)], axis=1)
+        pos, quat = solid.planes(g, jp.asarray(paws, jp.float32), jp.asarray(body, jp.float32))
+        q = np.asarray(quat[4])
+        n = np.array([2 * (q[1] * q[3] + q[0] * q[2]), 2 * (q[2] * q[3] - q[0] * q[1]), 1 - 2 * (q[1] ** 2 + q[2] ** 2)])
+        under = np.asarray(pos[4, 2]) - ((paws[:, :2] - np.asarray(pos[4, :2])) @ n[:2]) / n[2]
+        assert (under - np.asarray(pos[:4, 2])).max() < 1e-4
+
+
+def test_walls_off_changes_nothing():
+    cfg = _cfg("bittle_rough_hard")
+    assert "wall_LF" not in physics.build_model_xml(cfg["model"], terrain=True)
+    assert Terrain(cfg["terrain"]).patches.shape[0] == 4 * LEVELS

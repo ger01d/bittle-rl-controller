@@ -343,9 +343,14 @@ class BittleEnv(Env):
         self._paw_site_ids = jp.array([0, 1, 2, 3])
         self._default_angles = self._joint_angs_init * self._bound_ang
         planes = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ("ground_LF", "ground_RF", "ground_LB", "ground_RB", "floor")]
+        walls = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ("wall_LF", "wall_RF", "wall_LB", "wall_RB")]
         self._terrain = Terrain(terrain) if terrain and terrain.get("enabled") else None
         if (self._terrain is None) != (planes[0] < 0):
             raise ValueError("terrain.enabled and the robot model (physics.build_model_xml(terrain=...)) do not match")
+        if (self._terrain is not None and self._terrain.walls) != (walls[0] >= 0):
+            raise ValueError("terrain.walls and the robot model (physics.build_model_xml(walls=...)) do not match")
+        if walls[0] >= 0:
+            planes += walls
         self._ground = ground
         if self._terrain is not None:
             self._plane_ids = jp.array(planes)
