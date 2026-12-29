@@ -66,6 +66,17 @@
 #define PC_NOUT 11
 #endif
 #endif
+#ifdef IK_PAWS
+// policy.bin version 3: the weights of one neuron next to each other (W[j*in+i]), last layer = the outputs only
+#define PC_FORMAT 3
+#define PC_FORMAT_ERR "unsupported format version (firmware reads v3)"
+#define PC_LAST_LAYER(nAct) (nAct)
+#else
+// version 2: W[i*out+j], last layer twice as wide (brax's layout: the second half is the training noise, unused)
+#define PC_FORMAT 2
+#define PC_FORMAT_ERR "unsupported format version (firmware reads v2)"
+#define PC_LAST_LAYER(nAct) (2 * (nAct))
+#endif
 #define CMD_OBS_SCALE 0.1f        // obs[PC_OBS-2] = vx_cmd / CMD_OBS_SCALE (= config command.obs_scale)
 #define YAW_OBS_SCALE 0.25f       // obs[PC_OBS-1] = yaw rate cmd / YAW_OBS_SCALE (= command.yaw_obs_scale)
 #define PC_ACT 8                  // walking joints (joint-space actions / targets)
@@ -107,14 +118,14 @@ inline const char *parsePolicyBlob(const uint8_t *blob, size_t len, PolicyCfg &o
   auto u32 = [&]() { uint32_t v; memcpy(&v, blob + off, 4); off += 4; return (int)v; };
   auto f32 = [&]() { float v; memcpy(&v, blob + off, 4); off += 4; return v; };
   int version = u16(), nObs = u16(), nAct = u16(), nLayers = u16();
-  if (version != 2) return "unsupported format version (firmware reads v2)";
+  if (version != PC_FORMAT) return PC_FORMAT_ERR;
   if (nObs != PC_OBS) return "obs size differs from firmware (body height / higher steps: flash a matching policy header once)";
   if (nAct != PC_NOUT) return "act size differs from firmware";
   if (nLayers < 1 || nLayers > POLICY_MAX_LAYERS) return "bad layer count";
   out.nLayers = nLayers;
   for (int k = 0; k < nLayers; k++) out.layerIn[k] = u32();
   for (int k = 0; k < nLayers; k++) out.layerOut[k] = u32();
-  if (out.layerIn[0] != nObs || out.layerOut[nLayers - 1] != 2 * nAct) return "bad in/out layer";
+  if (out.layerIn[0] != nObs || out.layerOut[nLayers - 1] != PC_LAST_LAYER(nAct)) return "bad in/out layer";
   for (int k = 0; k < nLayers; k++) {
     if (out.layerOut[k] > POLICY_MAX_WIDTH) return "layer wider than scratch buffer";
     if (k > 0 && out.layerIn[k] != out.layerOut[k - 1]) return "layers do not chain";
@@ -146,6 +157,28 @@ inline const char *parsePolicyBlob(const uint8_t *blob, size_t len, PolicyCfg &o
 // ---------------------------------------------------------------- MLP
 // leaky_relu(0.01) on hidden layers; first PC_ACT outputs of the last layer are the Gaussian
 // mean -> tanh = deterministic brax action.
+#ifdef IK_PAWS
+// Version 3: straight through the weights, about 3 times faster (64 instead of 185 thousand instructions).
+__attribute__((optimize("O3", "unroll-loops")))
+inline void mlpForward(const PolicyCfg &p, const float *obs, float *action) {
+  static float buf0[POLICY_MAX_WIDTH], buf1[POLICY_MAX_WIDTH];
+  const float *input = obs;
+  float *output = buf0;
+  for (int layer = 0; layer < p.nLayers; layer++) {
+    int in_size = p.layerIn[layer], out_size = p.layerOut[layer];
+    output = (layer % 2 == 0) ? buf0 : buf1;
+    const float *w = p.W[layer], *B = p.B[layer];
+    bool last = (layer == p.nLayers - 1);
+    for (int j = 0; j < out_size; j++) {
+      float sum = B[j];
+      for (int i = 0; i < in_size; i++) sum += input[i] * *w++;
+      output[j] = last ? sum : ((sum > 0) ? sum : 0.01f * sum);
+    }
+    input = output;
+  }
+  for (int i = 0; i < PC_NOUT; i++) action[i] = tanhf(output[i]);
+}
+#else
 inline void mlpForward(const PolicyCfg &p, const float *obs, float *action) {
   static float buf0[POLICY_MAX_WIDTH], buf1[POLICY_MAX_WIDTH];
   const float *input = obs;
@@ -164,6 +197,7 @@ inline void mlpForward(const PolicyCfg &p, const float *obs, float *action) {
   }
   for (int i = 0; i < PC_NOUT; i++) action[i] = tanhf(output[i]);
 }
+#endif
 
 // env.step: joint target = clip(default + action * range, +-bound), then the per-joint
 // mechanical limits (front shoulders max 80 deg)   [degrees]

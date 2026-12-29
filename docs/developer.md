@@ -131,6 +131,10 @@ firmware/flash_dualshock.sh PORT                           # back to bittle_step
 The normal sketch stays as it is, and so does the servo calibration on the robot. `X` answers `SELFTEST bittle_rough ... PASS`.
 Header: exported with `--cmd-vx-back-max 0.10 --shoulder-max 75` (the knee servos clear the body, as in `bittle_step`).
 
+Once this firmware is on the robot, other policies with the same inputs, outputs and paw settings can be [sent over
+Bluetooth](#upload-a-policy-without-flashing). Policies of the `bittle_step` kind are refused, and the other way round. The weights
+are stored neuron by neuron (`policy.bin` version 3), so the network takes 64,000 instead of 185,000 instructions.
+
 Simulation (original MuJoCo with solid steps, 6 m track with a hill, 2 cm bumps, cables, paving and four 2 cm steps), with the 75°
 limit:
 

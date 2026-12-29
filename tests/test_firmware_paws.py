@@ -84,6 +84,10 @@ def test_header_matches_the_flags_and_the_other_policies_stay(setup, tmp_path):
         assert re.search(rf"#define {name} {re.escape(value or '1')}\b", text), name
     for d in ("POLICY_OBS_SIZE 40", "POLICY_ACT_SIZE 12", "POLICY_CMD_VX_MAX_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
         assert f"#define {d}" in text, d
+    layers = [int(v) for name in ("LAYER_IN", "LAYER_OUT") for v in re.search(rf"int {name}\[4\] = {{\s*([^}}]*)}}", text)[1].split(",")]
+    assert layers == [40, 128, 64, 32, 128, 64, 32, 12] and "POLICY_FORMAT_VERSION 3" in text      # only the 12 real outputs
+    w = np.array([float(v.strip(" f\n")) for v in re.search(r"L0_W\[\d+\] = {([^}]*)}", text)[1].split(",")], np.float32)
+    assert np.array_equal(w.reshape(128, 40), pack.layers[0][0].T)        # one neuron after the other
     assert "IK_PAWS" not in open(os.path.join(ROOT, "firmware", "bittle_rl_dualshock", "policy_weights.h")).read()
 
 
@@ -113,3 +117,18 @@ def test_make_sketch_swaps_only_the_policy(tmp_path):
             assert open(os.path.join(out, name)).read() == open(os.path.join(ROOT, "firmware", sketch, name)).read(), name
     with pytest.raises(SystemExit):
         ms.make("nothing_there", "bittle_rl_dev", root=str(tmp_path), need_drivers=False)
+
+
+@pytest.mark.parametrize("header", ["firmware/bittle_rl_dualshock/policy_weights.h", "pretrained/bittle_rough/export/policy_weights.h"])
+def test_the_sketches_accept_the_header(tmp_path, header):
+    """The checks at the top of both sketches (format, sizes) with the shipped and the bittle_rough header."""
+    checks = []
+    for sketch in ("bittle_rl_dualshock", "bittle_rl_dev"):
+        text = open(os.path.join(ROOT, "firmware", sketch, sketch + ".ino")).read()
+        found = re.findall(r"^static_assert\(.*\);", text, re.M)
+        assert len(found) >= 2, sketch
+        checks += found
+    src = tmp_path / "check.cpp"
+    core = os.path.join(ROOT, "firmware", "bittle_rl_dualshock", "policy_core.h")
+    src.write_text(f'#include "{os.path.join(ROOT, header)}"\n#include "{core}"\n' + "\n".join(checks) + "\nint main() {}\n")
+    subprocess.run(["g++", "-std=c++17", "-fsyntax-only", str(src)], check=True)

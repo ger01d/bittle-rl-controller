@@ -1,7 +1,7 @@
 {
   "policy_name": "bittle_rough",
-  "bin_bytes": 68280,
-  "bin_crc32": "d6e0ff7e",
+  "bin_bytes": 66696,
+  "bin_crc32": "419990d9",
   "mlp_max_abs_err_vs_jax": 2.3673256033251988e-07,
   "constants": {
     "default_angles_deg": [

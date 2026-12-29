@@ -99,7 +99,7 @@ static const int SERVO_MAP[8] = {8, 12, 9, 13, 11, 15, 10, 14};
 PolicyCfg pol;                     // active policy (types and math: policy_core.h)
 PolicyStore policyStore;           // uploaded policies in flash (policy_store.h)
 static_assert(POLICY_OBS_SIZE == PC_OBS && POLICY_ACT_SIZE == PC_NOUT, "policy header != firmware core");
-static_assert(POLICY_FORMAT_VERSION == 2, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
+static_assert(POLICY_FORMAT_VERSION == PC_FORMAT, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
 
 // Names used throughout the (older) diagnostic commands now read the active policy.
 #define DEFAULT_ANGLES_DEG pol.defaultDeg
