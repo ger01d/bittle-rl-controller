@@ -32,6 +32,21 @@
 #if IK_LEAN < 0 || IK_LEAN > 2
 #error "IK_LEAN must be 0, 1 or 2"
 #endif
+// IK_PAWS (model.ik_mode "paws"): 12 outputs: 4 x paw forward, 4 x paw up, 4 x phase shift; the gait itself comes from
+// the command alone. Obs [22:30] the applied paw corrections instead of the 9 parameters, all after them one earlier.
+#if defined(IK_PAWS)
+#if IK_LEAN
+#error "IK_PAWS has no lean outputs"
+#endif
+#if !defined(IK_LIFT_MAX_CM)
+#error "IK_PAWS needs IK_DROP_MAX_CM and IK_LIFT_MAX_CM"
+#endif
+#if !defined(IK_PAW_RANGE_CM) || !defined(IK_PAW_RATE_S) || !defined(IK_SWING_H_FRONT) || !defined(IK_SWING_H_REAR)
+#error "IK_PAWS needs IK_PAW_RANGE_CM, IK_PAW_RATE_S, IK_SWING_H_FRONT and IK_SWING_H_REAR"
+#endif
+#define PC_OBS 40                 // phase at [30:32], shifts [32:36], body height [36], higher steps [37], command [38:40]
+#define PC_NOUT 12
+#else
 #if defined(IK_LIFT_MAX_CM)
 #define PC_OBS (41 + IK_LEAN)     // + body height at [37], higher steps (applied lift / IK_LIFT_MAX_CM) at [38], command [39:41]
 #elif defined(IK_DROP_MAX_CM)
@@ -40,6 +55,7 @@
 #define PC_OBS (39 + IK_LEAN)
 #endif
 #define PC_NOUT (13 + IK_LEAN)
+#endif
 #elif !defined(IK_PHASE_SHIFT_ON)
 #define PC_OBS 33
 #define PC_NOUT 7
@@ -341,6 +357,9 @@ struct IkState {
   float drop;              // applied body drop below the default stance [cm] (0 without IK_DROP_MAX_CM)
   float lift;              // applied lift of the swinging paws [cm] (0 without IK_LIFT_MAX_CM)
   float dphi[4];           // applied per-leg phase shifts [cycles] (ik_phase_shift; 0 otherwise)
+#ifdef IK_PAWS
+  float pawX[4], pawUp[4]; // applied paw corrections [cm]: forward, up (leg shorter), in the air and on the ground
+#endif
 };
 
 inline void ikFk(float q1, float q2, float &x, float &z) {
@@ -360,6 +379,9 @@ inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f, float lif
 #endif
   s.phase = 0.0f; s.dir = 1.0f;
   for (int k = 0; k < 4; k++) s.dphi[k] = 0.0f;
+#ifdef IK_PAWS
+  for (int k = 0; k < 4; k++) s.pawX[k] = s.pawUp[k] = 0.0f;
+#endif
   for (int k = 0; k < 4; k++) {
     float x, z;
     ikFk((p.defaultDeg[2 * k] + 90.0f) * 0.017453293f, (p.defaultDeg[2 * k + 1] - 90.0f) * 0.017453293f, x, z);
@@ -437,12 +459,33 @@ inline void ikLiftStep(IkState &s, float target, float liftMax, float dt) {
   float step = liftMax * dt / IK_LIFT_RATE_S, d = target - s.lift;
   s.lift += d > step ? step : (d < -step ? -step : d);
 }
+#ifdef IK_PAWS
+static const int IK_SHIFT_AT = 8;          // first phase shift in the policy outputs
+// Swing height of leg k [cm] (ik_gait_gen.paw_mode_heights): its own height without lift, at full lift as the other policies.
+inline float ikSwingHeight(const IkState &s, int k) {
+  if (k < 2) {
+    float more = IK_FF_H_FRONT + IK_LIFT_F * IK_LIFT_MAX_CM - IK_SWING_H_FRONT;
+    return IK_SWING_H_FRONT * s.params[4] / IK_FF_H_FRONT + s.lift * (more > 0 ? more : 0.0f) / IK_LIFT_MAX_CM;
+  }
+  float h = IK_SWING_H_REAR * s.params[5] / IK_FF_H_REAR + IK_LIFT_R * s.lift;
+  float top = IK_LIFT_H_REAR_MAX > IK_SWING_H_REAR ? IK_LIFT_H_REAR_MAX : IK_SWING_H_REAR;
+  return h > top ? top : h;
+}
+// One paw correction moves toward a * IK_PAW_RANGE_CM, full range in IK_PAW_RATE_S (ik_gait_gen.correction_step).
+inline void ikCorrection(float &c, float a, float dt) {
+  a = a < -1 ? -1 : (a > 1 ? 1 : a);
+  float step = 2.0f * IK_PAW_RANGE_CM * dt / IK_PAW_RATE_S, d = a * IK_PAW_RANGE_CM - c;
+  c += d > step ? step : (d < -step ? -step : d);
+}
+#else
+static const int IK_SHIFT_AT = IK_NPAR;
 // Swing height of leg k [cm] (ik_gait_gen.swing_heights).
 inline float ikSwingHeight(const IkState &s, int k) {
   if (k < 2) return s.params[4] + IK_LIFT_F * s.lift;
   float h = s.params[5] + IK_LIFT_R * s.lift;
   return h > IK_LIFT_H_REAR_MAX ? IK_LIFT_H_REAR_MAX : h;
 }
+#endif
 // One control step (env.step, action_space "ik"): policy outputs a (tanh, 7 [+ 4 phase shifts if
 // dphiMax > 0]) + command the policy saw -> rate-limited params -> phase / direction [-> shifts]
 // -> foot path -> IK. Output: joint-space action (target - default) / range, unclipped
@@ -452,6 +495,12 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
                    float dphiMax = 0.0f, float dphiRateS = 0.3f) {
   const float dt = p.dt * p.nFrames;
   float target[IK_NPAR];
+#ifdef IK_PAWS
+  (void)feedforward;                       // the gait comes from the command alone
+  ikFeedforward(cmd[0], cmd[1], target);
+  target[5] -= IK_DROP_H_REAR * s.drop;
+  for (int k = 0; k < 4; k++) { ikCorrection(s.pawX[k], a[k], dt); ikCorrection(s.pawUp[k], a[4 + k], dt); }
+#else
   if (feedforward) {
     ikFeedforward(cmd[0], cmd[1], target);
     target[5] -= IK_DROP_H_REAR * s.drop;
@@ -473,6 +522,7 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
       target[i] = IK_LO[i] + (ai + 1.0f) * 0.5f * (IK_HI[i] - IK_LO[i]);
     }
   }
+#endif
   for (int i = 0; i < IK_NPAR; i++) {
 #ifdef IK_GAIT_FAMILY
     float step = (IK_HI[i] - IK_LO[i]) * dt / (i == 7 || i == 8 ? IK_GF_RATE_S_PATTERN : rateS);
@@ -498,7 +548,7 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
   if (dphiMax > 0) {                       // per-leg phase shift: env residual_step + offsets
     float stepPh = 2.0f * dphiMax * dt / dphiRateS;
     for (int k = 0; k < 4; k++) {
-      float ak = a[IK_NPAR + k] < -1 ? -1 : (a[IK_NPAR + k] > 1 ? 1 : a[IK_NPAR + k]);
+      float ak = a[IK_SHIFT_AT + k] < -1 ? -1 : (a[IK_SHIFT_AT + k] > 1 ? 1 : a[IK_SHIFT_AT + k]);
       float d = ak * dphiMax - s.dphi[k];
       s.dphi[k] += d > stepPh ? stepPh : (d < -stepPh ? -stepPh : d);
       off[k] += s.dphi[k];
@@ -522,6 +572,10 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
 #endif
     float x = cx + s.params[k] * lon;
     float h = ch - H * ver;
+#ifdef IK_PAWS
+    x += s.pawX[k];
+    h -= s.pawUp[k];
+#endif
     float q1, q2;
     ikTwoLink(x, -h, q1, q2);
     float up = q1 * 57.29577951f - 90.0f, lo = q2 * 57.29577951f + 90.0f;
@@ -537,8 +591,13 @@ inline void buildObsCoreIk(const PolicyCfg &p, const float qMj[4], const float y
                            const SimActuator &sim, const IkState &s, const float cmd[2], float *obs,
                            float dphiMax = 0.0f) {
   buildObsHead(p, qMj, yawRef, wBody, lastJointAct, sim, obs);
+#ifdef IK_PAWS
+  for (int k = 0; k < 4; k++) { obs[22 + k] = s.pawX[k] / IK_PAW_RANGE_CM; obs[26 + k] = s.pawUp[k] / IK_PAW_RANGE_CM; }
+  const int ph = 30;
+#else
   for (int i = 0; i < IK_NPAR; i++) obs[22 + i] = 2.0f * (s.params[i] - IK_LO[i]) / (IK_HI[i] - IK_LO[i]) - 1.0f;
   const int ph = 22 + IK_NPAR;             // 29 (7 params) / 31 (gait family, 9)
+#endif
   obs[ph] = sinf(2.0f * IK_PI * s.phase);
   obs[ph + 1] = cosf(2.0f * IK_PI * s.phase);
   int c = ph + 2;

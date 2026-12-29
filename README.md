@@ -102,6 +102,9 @@ pip install -r requirements.txt
 `SELFTEST bittle_step ... PASS`. With the Python packages installed, `python tools/robot.py info`
 does the same.
 
+For rough ground there is a second, experimental policy: see
+[docs/developer.md](docs/developer.md#rough-ground-bittle_rough).
+
 Your servo calibration stays when you switch between this firmware and Petoi's OpenCat firmware.
 
 ## Calibrate the joints — important

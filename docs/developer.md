@@ -115,6 +115,42 @@ python -m bittle_rl_controller.export --run pretrained/bittle_crawl --cmd-vx-bac
     --header firmware/bittle_rl_dualshock/policy_weights.h      # or firmware/bittle_rl_dev/policy_weights.h
 ```
 
+### Rough ground: `bittle_rough`
+
+`pretrained/bittle_rough` walks on slopes, paving, cables and small stairs. Its 12 outputs move every paw by itself, 50 times a
+second: up to 2 cm forward / back, up to 2 cm up / down and a small phase shift. The gait itself comes from the command. It has
+its own input and output layout, so it needs its own build of the firmware. **Not yet tested on a robot.**
+
+```bash
+python scripts/fetch_firmware_deps.py                      # once: the third-party drivers
+POLICY=bittle_rough firmware/flash_dualshock.sh PORT       # arduino-cli
+python scripts/make_sketch.py bittle_rough                 # or: a ready sketch for the Arduino IDE (prints the folder)
+firmware/flash_dualshock.sh PORT                           # back to bittle_step
+```
+
+The normal sketch stays as it is, and so does the servo calibration on the robot. `X` answers `SELFTEST bittle_rough ... PASS`.
+Header: exported with `--cmd-vx-back-max 0.10 --shoulder-max 75` (the knee servos clear the body, as in `bittle_step`).
+
+Simulation (original MuJoCo with solid steps, 6 m track with a hill, 2 cm bumps, cables, paving and four 2 cm steps), with the 75°
+limit:
+
+| | Finished | Fell |
+|---|---|---|
+| normal | 9 of 12 | 2 of 12 |
+| servos react after 14 / 20 / 30 / 40 ms instead of 8 | 6 of 6 each | 0 |
+| tilt wrong by up to 1.5°, noisy sensor | 3 of 6 | 0 of 6 |
+| the same and servos after 14 ms | 4 of 6 | 2 of 6 |
+
+So calibrate the IMU on a level floor first (`I`, or `tools/robot.py imucal`).
+
+First tests on the robot, one step at a time, battery charged, a hand ready to catch it and Cross to stop:
+
+1. Hold Bittle in the air and walk slowly: the legs must move smoothly, no servo may hum or hit the body. Tilt it a little by
+   hand: the paws have to react.
+2. Flat floor with grip: stand, walk slowly, curves, then L2 and R2.
+3. A 1 cm edge (a thin book that can't slide) with R2, slowly and straight on.
+4. A gentle slope, then 1.5 cm and 2 cm edges.
+
 ### Upload a policy without flashing
 
 Works with both firmwares, over Bluetooth or USB. Flash the firmware once over USB (it also sets up the flash area for
@@ -208,7 +244,7 @@ The tests compare these three:
 ## Rough ground, 240 Hz (simulation only)
 
 `configs/bittle_rough.yaml` (240 Hz), `bittle_rough_50hz.yaml` and `bittle_rough_hard.yaml` (50 Hz; slopes up to 20°, ground up
-to 2 cm rough). The firmware can't run these policies yet (`export.py` refuses).
+to 2 cm rough). The firmware runs them at 50 Hz ([`bittle_rough`](#rough-ground-bittle_rough)), not at 240 Hz (`export.py` refuses).
 
 Two runs of `bittle_rough_50hz` (60M steps, 9 minutes each on an L40S), the better one against `bittle_step` on 400 grounds at full
 difficulty (10°, 1 cm), same commands: no falls instead of 13; median 92 % instead of 83 % of the commanded way, on rough

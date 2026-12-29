@@ -118,8 +118,11 @@ def build_pack(run_dir, ckpt=None):
     if cfg["network"]["activation"] != "leaky_relu":
         raise ValueError(f"firmware implements leaky_relu only, run used {cfg['network']['activation']}")
     c, mdl = cfg["command"], cfg["model"]
-    if mdl.get("ik_mode", "params") != "params" or float(mdl.get("control_hz", 50)) != 50:
-        raise ValueError(f"the firmware can't run model.ik_mode {mdl.get('ik_mode')} / control_hz {mdl.get('control_hz')} yet")
+    paws = mdl.get("ik_mode", "params") == "paws"
+    if float(mdl.get("control_hz", 50)) != 50 or mdl.get("ik_level"):
+        raise ValueError(f"the firmware can't run control_hz {mdl.get('control_hz')} / ik_level {mdl.get('ik_level')} yet")
+    if paws and not (float(c.get("drop_max_cm", 0.0)) > 0 and float(c.get("lift_max_cm", 0.0)) > 0):
+        raise ValueError("model.ik_mode paws: the firmware needs command.drop_max_cm and command.lift_max_cm > 0")
     if abs(float(c["obs_scale"]) - fm.CMD_OBS_SCALE) > 1e-9:
         raise ValueError(f"command.obs_scale {c['obs_scale']} != firmware CMD_OBS_SCALE {fm.CMD_OBS_SCALE}")
     if abs(float(c["yaw_obs_scale"]) - fm.YAW_OBS_SCALE) > 1e-9:
@@ -160,6 +163,9 @@ def build_pack(run_dir, ckpt=None):
         if c.get("lift_vx_range"):          # trained speed range at full lift = the stick range there
             ik["cmd_vx_min_lift"], ik["cmd_vx_lift"] = (float(v) for v in c["lift_vx_range"])
         ik["lift_backward"] = bool(c.get("lift_backward", True))
+    if paws:
+        ik["paws"] = {"range_cm": float(mdl["ik_paw_range_cm"]), "rate_s": float(mdl["ik_paw_rate_s"]),
+                      "swing_h_cm": [float(v) for v in mdl["ik_swing_h_cm"]]}
     step = f"@{ckpt}" if ckpt else ""
     name = f"{cfg.get('run_name', os.path.basename(run_dir.rstrip('/')))}{step}"[:NAME_LEN - 1]
     pack = PolicyPack(name=name, layers=layers, cfg=firmware_constants(xml, *model_pose_range(cfg)),
@@ -224,7 +230,9 @@ def write_header(pack: PolicyPack, path, source=""):
         f"#define POLICY_NUM_LAYERS {len(pack.layers)}",
         f'#define POLICY_NAME "{pack.name}"',
         f"#define POLICY_N_TEST {len(pack.test_obs)}",
-        "// IK gait layer (policy_core.h): the 13 (+ lean) outputs steer the gait, which gives the joint targets",
+        "// IK gait layer (policy_core.h): " + ("12 outputs: every paw forward / up and its phase; the gait comes from the command"
+                                                if pack.ik.get("paws") else
+                                                "the 13 (+ lean) outputs steer the gait, which gives the joint targets"),
         "#define POLICY_IK 1",
         "#define IK_FEEDFORWARD 1",
         f"#define IK_PARAM_RATE_S {_cf(pack.ik['rate_s'])}",
@@ -234,6 +242,12 @@ def write_header(pack: PolicyPack, path, source=""):
         "#define IK_GAIT_FAMILY 1   // swing fraction, rear lag (walk..trot), T 0.4..2.5 s",
         *([] if abs(pack.ik.get("s_min", 0.2) - 0.2) < 1e-9 else [
             f"#define IK_S_MIN {_cf(pack.ik['s_min'])}   // lowest swing fraction (trained model.ik_swing_min)"]),
+        *([] if not pack.ik.get("paws") else [
+            "#define IK_PAWS 1",
+            f"#define IK_PAW_RANGE_CM {_cf(pack.ik['paws']['range_cm'])}   // paw corrections: +- this, full range in IK_PAW_RATE_S",
+            f"#define IK_PAW_RATE_S {_cf(pack.ik['paws']['rate_s'])}",
+            f"#define IK_SWING_H_FRONT {_cf(pack.ik['paws']['swing_h_cm'][0])}   // swing height without R2 [cm]",
+            f"#define IK_SWING_H_REAR {_cf(pack.ik['paws']['swing_h_cm'][1])}"]),
         *([] if not pack.ik.get("lean") else [
             f"#define IK_LEAN {int(pack.ik['lean'])}   // balance parameters: 1 lean forward/backward, 2 + lean sideways"]),
         f"#define POLICY_CMD_VX_MAX {pack.ik['cmd_vx_max']:.3f}   // forward top speed: firmware clamp + pad full stick [m/s]",

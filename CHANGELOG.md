@@ -14,8 +14,14 @@
 * **Rough ground and 240 Hz, simulation only:** `terrain.py` with slopes up to 10° and ground up to 1 cm rough, paw
   corrections instead of gait parameters (`model.ik_mode: paws`, 12 outputs), `model.control_hz`, `model.act_delay_ms`,
   `ppo.gae_lambda`; configs `bittle_rough.yaml`, `bittle_rough_50hz.yaml` and the harder
-  `bittle_rough_hard.yaml` (20°, 2 cm); settings for changing grip, servo strength and sensor errors (off). Not in the firmware yet. Existing
+  `bittle_rough_hard.yaml` (20°, 2 cm); settings for changing grip, servo strength and sensor errors (off). Existing
   configs behave exactly as before.
+* **Real edges in the rough-ground training** (`terrain.walls`, `configs/bittle_rough_walls.yaml`): paving and stairs stop a
+  paw that arrives too low, and the helper plane under the body no longer carries the shins.
+* **New policy `pretrained/bittle_rough` for rough ground** (40 inputs, 12 outputs: every paw forward / up and its phase) and
+  the firmware for it: `IK_PAWS` in `policy_core.h`, `scripts/make_sketch.py`, `POLICY=bittle_rough firmware/flash_dualshock.sh`.
+  Checked in simulation and on an emulated ESP32, **not yet on a robot**. The firmwares still compile in `bittle_step`, and
+  their machine code is the same as before.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
   15 more policy outputs (`configs/bittle_step_32_16.yaml`).
 
