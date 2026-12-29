@@ -27,7 +27,7 @@ def test_all_configs_build_and_make_an_env(path, tmp_path):
     from bittle_rl_controller.env import make_env
     cfg = config.build(path)
     xml = tmp_path / "bittle.xml"                                       # the robot model of this config, as train.py
-    xml.write_text(physics.build_model_xml(cfg["model"], terrain=cfg["terrain"]["enabled"]))
+    xml.write_text(physics.build_model_xml(cfg["model"], terrain=cfg["terrain"]["enabled"], walls=cfg["terrain"]["walls"]))
     env = make_env(cfg, xml_path=str(xml))
     assert env.action_size == (12 if cfg["model"]["ik_mode"] == "paws" else 13 + cfg["model"].get("ik_lean", 0))   # + lean outputs
 
