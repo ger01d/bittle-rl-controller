@@ -1,0 +1,7 @@
+# bittle_rough_walls without the third hidden layer: 128, 64 (14,284 instead of 15,980 numbers). In the networks with
+# 128, 64, 32 no neuron of the third layer is ever above zero, so it only passes the second layer on. The critic stays the
+# same. Trained from scratch.
+extends: bittle_rough_walls.yaml
+description: "bittle_rough_walls_128_64: slopes 20 degrees, ground 2 cm with real edges, stairs, two hidden layers (128-64)"
+network:
+  policy_layers: [128, 64]
