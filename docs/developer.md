@@ -175,7 +175,8 @@ python tools/robot.py --bt upload --run pretrained/bittle_stairs_64      # or: o
 | the same and servos after 14 ms | 4 of 6 | 0 |
 
 The paw corrections of these networks jump by 1 to 2 mm from step to step. If the servos hum or get warm, stop:
-`actionSmooth` in the sketch (0 = off, e.g. 0.3) smooths the joint angles, but it also delays them and is not tested yet.
+the command `E0.3` (`E0` = off) smooths the joint angles until the next restart, but it also delays them and is not tested
+with these policies.
 
 **Speed.** In firmware built for these policies (`IK_PAWS`):
 
