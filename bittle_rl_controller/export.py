@@ -174,6 +174,8 @@ def build_pack(run_dir, ckpt=None):
           "cmd_vx_max": float(c["vx_range"][1]),
           # backward top speed [m/s, > 0]: -min(vx_back_range); 0.05 (the firmware default) if none
           "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05])), "drop_max_cm": drop_max, "lift_max_cm": lift_max}
+    if c.get("yaw_max", 0.0) > 0:           # tight curves and turning on the spot
+        ik["turn"] = {k: float(c[k]) for k in ("yaw_max", "yaw_max_per_v", "yaw_lift_factor", "spin_min")}
     if lift_max > 0:
         if c.get("lift_vx_range"):          # trained speed range at full lift = the stick range there
             ik["cmd_vx_min_lift"], ik["cmd_vx_lift"] = (float(v) for v in c["lift_vx_range"])
@@ -279,6 +281,11 @@ def write_header(pack: PolicyPack, path, source=""):
             f"#define POLICY_CMD_VX_BACK_MAX_LIFT {pack.ik.get('cmd_vx_back_lift', pack.ik['cmd_vx_back_max']):.3f}",
             f"#define POLICY_CMD_VX_MIN_LIFT {pack.ik.get('cmd_vx_min_lift', 0.03):.3f}   // slowest forward walk there [m/s]",
             f"#define POLICY_LIFT_BACKWARD {int(pack.ik.get('lift_backward', True))}   // 0: normal steps when walking backward"]),
+        *([] if not pack.ik.get("turn") else [
+            f"#define POLICY_YAW_MAX {_cf(pack.ik['turn']['yaw_max'])}   // tight curves, turning on the spot: highest yaw rate [rad/s]",
+            f"#define POLICY_YAW_MAX_PER_V {_cf(pack.ik['turn']['yaw_max_per_v'])}   // less by this much per m/s",
+            f"#define POLICY_YAW_LIFT_FACTOR {_cf(pack.ik['turn']['yaw_lift_factor'])}   // with full R2",
+            f"#define POLICY_SPIN_MIN {_cf(pack.ik['turn']['spin_min'])}   // slowest turn on the spot"]),
         "",
         "// ---- firmware observation / actuator model constants (from the trained run) ----",
         _c_array("float", "POL_DEFAULT_ANGLES_DEG", c["default_angles_deg"]),

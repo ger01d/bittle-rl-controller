@@ -308,6 +308,15 @@ float rampFrom[8];
 #define POLICY_LIFT_BACKWARD 1              // 0: normal steps when walking backward
 #endif
 #define CMD_CURV_BACK 1           // 1: curves also backward; 0: kappa forced to 0 backward
+// Policies trained with command.yaw_max: tight curves and turning on the spot. The second number of a command is then the
+// yaw rate [rad/s] if the speed is 0, else the curvature as before; |yaw rate| <= yawMaxNow(speed).
+#ifndef POLICY_YAW_MAX
+#define POLICY_YAW_MAX 0.0f
+#define POLICY_YAW_MAX_PER_V 0.0f
+#define POLICY_YAW_LIFT_FACTOR 1.0f
+#define POLICY_SPIN_MIN 0.2f
+#endif
+#define TURN_ON_SPOT (POLICY_YAW_MAX > 0.0f)
 #define CMD_MAX_SEGMENTS 31
 #define STAND_RAMP_MS 500         // policy pose -> default stance when the command drops to ~0
 float cmdSegV[CMD_MAX_SEGMENTS] = {CMD_DEFAULT};
@@ -508,6 +517,14 @@ float vxFwdMin() {
 }
 
 // Stance at the applied body height [deg]; the default stance without a drop.
+float yawMaxNow(float v) {
+#ifdef IK_LIFT_MAX_CM
+  return yawLimit(v, POLICY_YAW_MAX, POLICY_YAW_MAX_PER_V, ikState.lift / LIFT_MAX_CM, POLICY_YAW_LIFT_FACTOR);
+#else
+  return 0.0f;
+#endif
+}
+
 void stanceDeg(float deg[8]) {
   if (DROP_MAX_CM > 0.0f) ikStanceDeg(ikState, deg);
   else for (int i = 0; i < 8; i++) deg[i] = DEFAULT_ANGLES_DEG[i];
@@ -1780,7 +1797,9 @@ void loop() {
         cmdRequested = vReq; cmdRequestedK = kReq;
         activeSerial->printf("CMD %.4f m/s kappa %+.2f 1/m (t %.1f s)\n", vReq, kReq, (now - gPhaseStart) / 1000.0f);
       }
-      if (fabsf(vReq) < CMD_DEADZONE) {
+      const bool spin = TURN_ON_SPOT && fabsf(vReq) < CMD_DEADZONE && fabsf(kReq) >= 0.9f * POLICY_SPIN_MIN;
+      const bool stand = fabsf(vReq) < CMD_DEADZONE && !spin;
+      if (stand) {
         if (!gStanding) {                    // policy pose -> default stance
           gStanding = true;
           gStandStart = now;
@@ -1796,7 +1815,7 @@ void loop() {
         stanceDeg(stance);                   // follows the body height, also while standing
         for (int i = 0; i < WALKING_DOF; i++)
           setServoRaw(SERVO_MAP[i], standFrom[i] + (stance[i] - standFrom[i]) * sm);
-        if (fabsf(vReq) < CMD_DEADZONE || frac < 1.0f) return;   // stay until the stance is reached
+        if (stand || frac < 1.0f) return;   // stay until the stance is reached
         // Resume walking from the stance exactly like a sim episode start: the current heading
         // becomes the new reference (like psi_ref = 0 at an episode start).
         gStanding = false;
@@ -1809,6 +1828,11 @@ void loop() {
       float kap = kReq < -CMD_CURV_MAX ? -CMD_CURV_MAX : (kReq > CMD_CURV_MAX ? CMD_CURV_MAX : kReq);
       if (cmdNow[0] < 0 && !CMD_CURV_BACK) kap = 0.0f;   // backward curves not trained yet
       cmdNow[1] = kap * cmdNow[0];                     // yaw rate [rad/s]
+      if (TURN_ON_SPOT) {
+        if (spin) cmdNow[0] = 0.0f;
+        const float lim = yawMaxNow(cmdNow[0]), w = spin ? kReq : kReq * cmdNow[0];
+        cmdNow[1] = w < -lim ? -lim : (w > lim ? lim : w);
+      }
 
       const unsigned long tStep = micros();
       timing.period.add((uint32_t)(stepDt * 1e6f + 0.5f));

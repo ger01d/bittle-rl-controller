@@ -372,7 +372,7 @@ static const float IK_S_FF = 0.25f, IK_LAM_FF = 0.25f, IK_GF_RATE_S_PATTERN = 1.
 #define IK_S_MIN 0.2f   // lowest swing fraction (model.ik_swing_min); only the residual clip uses it
 #endif
 #endif
-static const float IK_K_SPEED = 0.0265f, IK_KAPPA_PIVOT = 4.5f, IK_FF_T = 1.5f, IK_FF_L_OUT_MAX = 3.5f;
+static const float IK_K_SPEED = 0.0265f, IK_KAPPA_PIVOT = 4.5f, IK_TURN_ARM = 0.1325f, IK_FF_T = 1.5f, IK_FF_L_OUT_MAX = 3.5f;
 static const float IK_FF_H_FRONT = 0.5f, IK_FF_H_REAR = 2.0f;
 static const float IK_DIR_L0 = 1.0f, IK_DIR_RATE_S = 0.5f;
 static const float IK_PI = 3.14159265358979f;
@@ -422,6 +422,11 @@ inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f, float lif
     s.cx[k] = x; s.ch[k] = -z;
   }
 }
+// Highest turning command [rad/s]: yawMax on the spot, less with the speed; with full lift only liftFactor of it (yaw_limit).
+inline float yawLimit(float v, float yawMax, float perV, float liftFraction, float liftFactor) {
+  float f = liftFraction < 0 ? 0.0f : (liftFraction > 1 ? 1.0f : liftFraction), w = yawMax - perV * fabsf(v);
+  return (w > 0 ? w : 0.0f) * (1.0f - (1.0f - liftFactor) * f);
+}
 // The user's gait for the command: v [m/s], yaw rate [rad/s] -> 7 params (feedforward_params).
 inline void ikFeedforward(float v, float yaw, float out[IK_NPAR]) {
   float av = fabsf(v), sgn = v < 0 ? -1.0f : 1.0f;
@@ -433,7 +438,14 @@ inline void ikFeedforward(float v, float yaw, float out[IK_NPAR]) {
   T = T < IK_LO[6] ? IK_LO[6] : (T > IK_FF_T ? IK_FF_T : T);
   float lMean = av * T / IK_K_SPEED;
   float outer = 2.0f * lMean / (1.0f + r), inner = 2.0f * lMean * r / (1.0f + r);
-  float left = kappa > 0 ? inner : outer, right = kappa > 0 ? outer : inner;
+  if (fabsf(yaw) > IK_KAPPA_PIVOT * av + 1e-6f) {          // tight turn or on the spot: the inner side steps backward
+    float d = IK_TURN_ARM * fabsf(yaw) + (1.0f - IK_KAPPA_PIVOT * IK_TURN_ARM) * av;
+    T = IK_FF_L_OUT_MAX * IK_K_SPEED / (av + d > 1e-4f ? av + d : 1e-4f);
+    T = T < IK_LO[6] ? IK_LO[6] : (T > IK_FF_T ? IK_FF_T : T);
+    outer = (av + d) * T / IK_K_SPEED; inner = (av - d) * T / IK_K_SPEED;
+  }
+  bool toLeft = av > 1e-4f ? kappa > 0 : yaw > 0;
+  float left = toLeft ? inner : outer, right = toLeft ? outer : inner;
   out[0] = sgn * left; out[1] = sgn * right; out[2] = sgn * left; out[3] = sgn * right;
   out[4] = IK_FF_H_FRONT; out[5] = IK_FF_H_REAR; out[6] = T;
 #ifdef IK_GAIT_FAMILY
