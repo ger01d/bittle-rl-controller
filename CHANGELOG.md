@@ -22,6 +22,10 @@
   the firmware for it: `IK_PAWS` in `policy_core.h`, `scripts/make_sketch.py`, `POLICY=bittle_rough firmware/flash_dualshock.sh`.
   Checked in simulation and on an emulated ESP32, **not yet on a robot**. The firmwares still compile in `bittle_step`, and
   their machine code is the same as before.
+* **New policy `pretrained/bittle_stairs_64`:** rough ground and stairs with one hidden layer of 64 neurons. Same firmware layout
+  as `bittle_rough`. Firmware for these policies: weights in RAM, one sensor transfer instead of four, measured times in `?`.
+  `bittle_step` keeps its sensor code. Checked in simulation and on an emulated ESP32, **not yet on a robot**.
+* An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
   15 more policy outputs (`configs/bittle_step_32_16.yaml`).
 

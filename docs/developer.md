@@ -17,7 +17,8 @@
 | `firmware/bittle_rl_dualshock/` | DualShock firmware (main variant) |
 | `firmware/bittle_rl_dev/` | developer firmware (USB / Bluetooth serial) |
 | `firmware/*/policy_core.h` | policy network, IK layer and observation builder (identical in both sketches) |
-| `firmware/*/policy_store.h`, `partitions.csv` | uploaded policies in flash (identical in both sketches) |
+| `firmware/*/policy_store.h`, `partitions.csv` | uploaded policies in flash, small ones copied to RAM (identical in both sketches) |
+| `firmware/*/imu_burst.h`, `step_timing.h` | fast sensor read, measured computing times (identical in both sketches) |
 | `firmware/bittle_rl_dualshock/bt_serial.h` | Bluetooth serial port next to the gamepad |
 | `pretrained/bittle_step/` | the 1.2 policy, in both firmwares (higher steps, body height, lean): params, config, model snapshot, export |
 | `pretrained/bittle_step_64_48_32/` | small policy with the same functions as `bittle_step`; tested only in simulation so far |
@@ -70,8 +71,8 @@ python tools/ckpt_scan.py runs/my_walk_s0 --from 50 --cmds 0.10:0:0,0.10:0:2,0.1
 `configs/bittle_step_32_16.yaml` trains `bittle_step` with two hidden layers (32, 16) and 15 policy outputs instead
 of 30 (`network.state_dependent_std: false`). By default brax's policy also outputs how much each action is varied
 while training; here that is one learned number per action, which stays in `params.pkl`. `export.py` fills the
-unused half of the last layer with zeros, so `policy.bin` works in the developer firmware as it is. The header
-needs a firmware change for a policy with fewer than four layers (`loadCompiledPolicy` lists four).
+unused half of the last layer with zeros, so `policy.bin` works in the developer firmware as it is.
+Compiled-in policies may have two to four layers.
 
 `pretrained/bittle_step_64_48_32` is a trained small policy (hidden layers 64, 48, 32; 7,999 instead of 16,958
 numbers; config `configs/bittle_step_64_48_32.yaml`, seed 4, trained from scratch). It has four layers and runs in both
@@ -154,6 +155,39 @@ First tests on the robot, one step at a time, battery charged, a hand ready to c
 2. Flat floor with grip: stand, walk slowly, curves, then L2 and R2.
 3. A 1 cm edge (a thin book that can't slide) with R2, slowly and straight on.
 4. A gentle slope, then 1.5 cm and 2 cm edges.
+
+### One layer of 64: `bittle_stairs_64`
+
+`pretrained/bittle_stairs_64` does the same with one hidden layer of 64 neurons (3,404 instead of 15,980 numbers), trained with
+more and higher stairs (`configs/bittle_stairs_64_ahead.yaml`, seed 2). Same inputs and outputs as `bittle_rough`, so the two can be
+exchanged over Bluetooth. **Not yet tested on a robot.**
+
+```bash
+POLICY=bittle_stairs_64 firmware/flash_dualshock.sh PORT                 # once over USB
+python tools/robot.py --bt upload --run pretrained/bittle_stairs_64      # or: onto a robot with the bittle_rough firmware
+```
+
+| 6 m track with R2, 75° limit | Finished | Fell |
+|---|---|---|
+| normal | 11 of 12 | 0 |
+| servos react after 14 / 20 / 30 / 40 ms instead of 8 | 6 / 6 / 6 / 4 of 6 | 0 / 0 / 0 / 2 |
+| tilt wrong by up to 1.5°, noisy sensor | 6 of 6 | 0 |
+| the same and servos after 14 ms | 4 of 6 | 0 |
+
+The paw corrections of these networks jump by 1 to 2 mm from step to step. If the servos hum or get warm, stop:
+`actionSmooth` in the sketch (0 = off, e.g. 0.3) smooths the joint angles, but it also delays them and is not tested yet.
+
+**Speed.** In firmware built for these policies (`IK_PAWS`):
+
+* The weights of networks up to 32 kB are copied to RAM at the start and after an upload (`PolicyRam`). `?` shows `weights=RAM`.
+  Larger networks, or too little free memory: they run from the flash as before, with the same results.
+* The ICM42670 is read with one I2C transfer instead of four (`imu_burst.h`), only when a new sample can be there.
+* `?` and the end of every walk print the measured times: `TIME us mean/max: imu .. net .. step .. period ..`.
+
+| Per step, emulated ESP32 | Instructions |
+|---|---|
+| network | 15,800 (`bittle_rough`: 64,000) |
+| inputs, paws and legs, servo model | 16,400 |
 
 ### Upload a policy without flashing
 

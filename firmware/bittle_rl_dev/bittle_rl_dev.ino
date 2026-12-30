@@ -18,6 +18,10 @@
 #include <LittleFS.h>
 #include "policy_core.h"
 #include "policy_store.h"
+#include "step_timing.h"
+#ifdef IK_PAWS                       // the networks for rough ground; bittle_step keeps the sensor code tested on the robot
+#include "imu_burst.h"
+#endif
 #include "servo_step.h"
 #include "imu_filter.h"
 #ifdef POLICY_IK
@@ -98,6 +102,8 @@ unsigned long lastCommandTime = 0;
 static const int SERVO_MAP[8] = {8, 12, 9, 13, 11, 15, 10, 14};
 PolicyCfg pol;                     // active policy (types and math: policy_core.h)
 PolicyStore policyStore;           // uploaded policies in flash (policy_store.h)
+PolicyRam policyRam;               // copy of a small network's weights in RAM
+StepTiming timing;                 // measured computing times (step_timing.h)
 static_assert(POLICY_OBS_SIZE == PC_OBS && POLICY_ACT_SIZE == PC_NOUT, "policy header != firmware core");
 static_assert(POLICY_FORMAT_VERSION == PC_FORMAT, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
 
@@ -115,8 +121,23 @@ void loadCompiledPolicy() {
   pol.name[sizeof(pol.name) - 1] = 0;
   pol.fromFlash = false;
   pol.nLayers = POLICY_NUM_LAYERS;
-  static const float *cw[] = {L0_W, L1_W, L2_W, L3_W};
-  static const float *cb[] = {L0_B, L1_B, L2_B, L3_B};
+  static const float *cw[] = {L0_W, L1_W,
+#if POLICY_NUM_LAYERS > 2
+                              L2_W,
+#endif
+#if POLICY_NUM_LAYERS > 3
+                              L3_W,
+#endif
+                             };
+  static const float *cb[] = {L0_B, L1_B,
+#if POLICY_NUM_LAYERS > 2
+                              L2_B,
+#endif
+#if POLICY_NUM_LAYERS > 3
+                              L3_B,
+#endif
+                             };
+  static_assert(sizeof(cw) / sizeof(cw[0]) == POLICY_NUM_LAYERS, "two to four layers");
   for (int k = 0; k < POLICY_NUM_LAYERS; k++) {
     pol.layerIn[k] = LAYER_IN[k]; pol.layerOut[k] = LAYER_OUT[k];
     pol.W[k] = cw[k]; pol.B[k] = cb[k];
@@ -872,6 +893,9 @@ void imuSetup() {
 
 ImuFilter imuFilter;               // tilt from gyro + accelerometer (imu_filter.h), ICM42670
 bool imuFilterReady = false;       // false: take over the driver's orientation first
+#ifdef IK_PAWS
+ImuBurst imuBurst;                 // one short transfer instead of the driver's four (imu_burst.h)
+#endif
 
 bool readIMU() {
   if (imuType == IMU_MPU6050) {
@@ -890,7 +914,14 @@ bool readIMU() {
     return true;
 
   } else if (imuType == IMU_ICM42670) {
+#ifdef IK_PAWS
+    const unsigned long t0 = micros();
+    if (!imuBurst.read(Wire, t0, icm.imuData.accel, icm.imuData.gyro)) return false;   // nothing new
+    timing.imu.add(micros() - t0);
+    icm.transformIMUDataWithOffset();
+#else
     icm.getImuGyro();
+#endif
     static float last[6];
     static unsigned long tLast = 0;
     const float v[6] = {icm.ax_real, icm.ay_real, icm.az_real, icm.gx_real, icm.gy_real, icm.gz_real};
@@ -972,8 +1003,8 @@ void processSerialFrom(Stream &port) {
     case '?': {
       // Info: active policy + IMU type + heap, then one IMU line (as before)
       if (port.available() && port.peek() == '\n') port.read();
-      port.printf("POLICY %s source=%s layers=%d obs=%d act=%d kp=%.3f force=%.3f damp=%.4f I0=%.2e jvmax=%.2f\n",
-                  pol.name, pol.fromFlash ? "uploaded" : "compiled", pol.nLayers, POLICY_OBS_SIZE,
+      port.printf("POLICY %s source=%s weights=%s layers=%d obs=%d act=%d kp=%.3f force=%.3f damp=%.4f I0=%.2e jvmax=%.2f\n",
+                  pol.name, pol.fromFlash ? "uploaded" : "compiled", policyRam.used() ? "RAM" : "flash", pol.nLayers, POLICY_OBS_SIZE,
                   POLICY_ACT_SIZE, pol.kp, pol.forceRange, pol.damping, pol.inertia[0], pol.jointVelMax);
       port.printf("IMU %s  heap_free=%u  fw=%s %s\n", imuType == IMU_MPU6050 ? "MPU6050" : "ICM42670",
                   (unsigned)ESP.getFreeHeap(), __DATE__, __TIME__);
@@ -983,6 +1014,7 @@ void processSerialFrom(Stream &port) {
                   battVolt < BATT_PRESENT_V ? "no battery / BMS off" : "battery present",
                   BATT_LOW_START_V, BATT_LOW_STOP_V, BATT_SHUTDOWN_V,
                   battSimV >= 0.0f ? " [SIMULATED]" : "");
+      timing.print(port);
       port.print("CALIB");
       for (int i = 8; i < DOF; i++) port.printf(" %d:%d", i, servoCalib[i]);
       port.println();
@@ -1458,7 +1490,7 @@ void processSerialFrom(Stream &port) {
       } else if (ok) {
         const char *err = policyStore.finish(pol);
         if (err) port.printf("ERR policy rejected: %s\n", err);
-        else { simActuator.reset(); port.printf("DONE %s (%lu bytes)\n", pol.name, size); }
+        else { policyRam.load(pol); simActuator.reset(); port.printf("DONE %s (%lu bytes)\n", pol.name, size); }
       }
       lastCommandTime = 0;
       break;
@@ -1469,6 +1501,7 @@ void processSerialFrom(Stream &port) {
       if (port.available() && port.peek() == '\n') port.read();
       loadCompiledPolicy();
       policyStore.forget();
+      policyRam.load(pol);
       simActuator.reset();
       port.printf("DONE %s (compiled-in)\n", pol.name);
       break;
@@ -1553,7 +1586,8 @@ void setup() {
   }
   if (!LittleFS.begin(true)) Serial.println("LittleFS mount failed -- no trajectories");   // format on first use
   LittleFS.remove("/policy.bin");              // firmware 1.2 and older kept uploaded policies here
-  Serial.printf("Policy: %s (%s)\n", pol.name, pol.fromFlash ? "uploaded" : "compiled");
+  policyRam.load(pol);
+  Serial.printf("Policy: %s (%s, weights in %s)\n", pol.name, pol.fromFlash ? "uploaded" : "compiled", policyRam.used() ? "RAM" : "flash");
 
   loadCalibration();
   attachAllServos();
@@ -1658,6 +1692,7 @@ void stopAutonomous(const char *reason) {
   if (SerialBT.hasClient()) SerialBT.printf("EMERGENCY STOP (%s)\n", reason);
   parkPose();
   Serial.println("PARKED (zero pose, holding)");
+  timing.print(Serial);
   if (SerialBT.hasClient()) SerialBT.println("PARKED (zero pose, holding)");
 }
 
@@ -1723,6 +1758,7 @@ void loop() {
             trajIndex = 0;
             activeSerial->println("TRAJECTORY RUNNING");
           } else {
+            timing.reset();
             activeSerial->println("POLICY RUNNING");
           }
         }
@@ -1774,13 +1810,18 @@ void loop() {
       if (cmdNow[0] < 0 && !CMD_CURV_BACK) kap = 0.0f;   // backward curves not trained yet
       cmdNow[1] = kap * cmdNow[0];                     // yaw rate [rad/s]
 
+      const unsigned long tStep = micros();
+      timing.period.add((uint32_t)(stepDt * 1e6f + 0.5f));
+
       // 1) Build observation from IMU + SimActuator + last action + command
       float obs[POLICY_OBS_SIZE];
       buildObservation(obs);
 
       // 2) Run policy inference
       float action[PC_ACT];
+      const unsigned long tNet = micros();
       policyInference(obs, action);
+      timing.net.add(micros() - tNet);
 
       // 2b) EMA smoothing on actions
       for (int i = 0; i < PC_ACT; i++)
@@ -1812,6 +1853,8 @@ void loop() {
         imuToMujoco(qNow, wbNow);
         yawRefLimit(yawRef, qNow, YAW_REF_MAX_ERR_DEG * DEG2RAD);
       }
+
+      timing.step.add(micros() - tStep);
 
       // 6) Full telemetry every step when streaming (~50Hz)
       if (streaming) sendTelemetry(now - (lastStepTime - CONTROL_PERIOD_MS), obs, action);

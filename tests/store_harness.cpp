@@ -25,6 +25,7 @@ static std::string up(PolicyStore &st, PolicyCfg &pol, const std::string &f, boo
 
 int main(int, char **v) {
   std::string A = slurp(v[1]), B = slurp(v[2]), big = slurp(v[3]);
+  bool small = A.size() < 32768;                                             // does the first policy fit into RAM?
   PolicyCfg builtin = {}; strcpy(builtin.name, "builtin");
   bool ok;
   PolicyStore s; PolicyCfg pol = builtin;
@@ -43,6 +44,11 @@ int main(int, char **v) {
   up(s, pol, bad, ok); CHECK(!ok && !strcmp(pol.name, "policy_a"));          // broken file: its own CRC
   r = upload(s, pol, B, B.size(), 123, ok); CHECK(!ok && r.find("ERR crc") != std::string::npos);
   r = upload(s, pol, B.substr(0, 9000), B.size(), crcOf(B), ok); CHECK(!ok && r.find("ERR timeout") != std::string::npos);   // link lost
+  { // A transfer that stops with an error leaves nothing behind that could be read as a command.
+    Stream port; port.in = B; port.in[port.in.size() - 1] = 'G';
+    CHECK(!receiveUpload(port, B.size(), crcOf(B), [](const uint8_t *, size_t, size_t t) { return t > 2000 ? "write failed" : nullptr; }));
+    CHECK(port.available() == 0 && port.out.find("ERR write failed") != std::string::npos);
+  }
   std::string wrong = B;                                                     // valid CRC, but the network computes something else
   float w = 3.f; memcpy(&wrong[wrong.size() - 8], &w, 4);
   uint32_t c = crc32Update(0, (const uint8_t *)wrong.data(), wrong.size() - 4); memcpy(&wrong[wrong.size() - 4], &c, 4);
@@ -56,6 +62,23 @@ int main(int, char **v) {
     for (int i = 0; i < PC_NOUT; i++) CHECK(fabsf(act[i] - pol.testAct[k * PC_NOUT + i]) < 1e-4f);
   }
   { PolicyStore t; PolicyCfg p = builtin; CHECK(!t.begin(p) && !strcmp(p.name, "policy_a")); stub.maps--; }
+
+  // Weights in RAM: same results; too large or too little memory: they stay in the flash.
+  {
+    PolicyRam ram; PolicyCfg flash = pol;
+    CHECK(ram.load(pol) == small && ram.used() == small && (pol.W[0] != flash.W[0]) == small);
+    for (int again = 0; again < 2; again++) {                                // also when it is loaded a second time
+      for (int k = 0; k < pol.nLayers; k++) {
+        CHECK(!memcmp(pol.W[k], flash.W[k], sizeof(float) * pol.layerIn[k] * pol.layerOut[k]));
+        CHECK(!memcmp(pol.B[k], flash.B[k], sizeof(float) * pol.layerOut[k]));
+      }
+      pol = flash; CHECK(ram.load(pol) == small);
+    }
+    stub.freeHeap = 50000; pol = flash; CHECK(!ram.load(pol) && pol.W[0] == flash.W[0]); stub.freeHeap = 120000;
+    up(s, pol, big, ok); CHECK(ok); const float *w = pol.W[0]; CHECK(!ram.load(pol) && !ram.used() && pol.W[0] == w);
+    up(s, pol, A, ok); CHECK(ok && ram.load(pol) == small);
+    pol = builtin; CHECK(!small || ram.used());
+  }
 
   // A new firmware build uses its own compiled-in policy; so does `R`.
   stub.build++; { PolicyStore t; PolicyCfg p = builtin; CHECK(t.begin(p) && !strcmp(p.name, "builtin")); } stub.build--;

@@ -1,5 +1,5 @@
 """Paw corrections in the firmware (policy_core.h with IK_PAWS, model.ik_mode "paws") against the env, with the pretrained
-bittle_rough policy on its own rough training ground: curves, backward, L2 and R2, also at the same time."""
+bittle_rough and bittle_stairs_64 policies on their own rough training ground: curves, backward, L2 and R2, also at the same time."""
 import os
 import re
 import shutil
@@ -11,7 +11,7 @@ import pytest
 from bittle_rl_controller import firmware_model as fm
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-RUN = os.path.join(ROOT, "pretrained", "bittle_rough")
+LAYERS = {"bittle_rough": [40, 128, 64, 32, 128, 64, 32, 12], "bittle_stairs_64": [40, 64, 64, 12]}      # in, then out
 pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
 PROGRAM = (1.5, 0.10, 0.0, 0.20, 0.0, 0.15, 2.5, 0.10, -2.5, -0.10, 0.0, -0.05, 2.5, 0.05, 0.0, 0.08, 1.0, 0.10, 0.0)
 DROPS = (0.0, 0.0, 1.4, 0.0, 0.0, 0.7, 0.0, 0.0, 1.4)
@@ -20,11 +20,11 @@ FLAGS = ["-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY", "-DIK_DROP_MA
          "-DIK_PAW_RANGE_CM=2.0f", "-DIK_PAW_RATE_S=0.15f", "-DIK_SWING_H_FRONT=1.5f", "-DIK_SWING_H_REAR=2.0f"]
 
 
-@pytest.fixture(scope="module")
-def setup(tmp_path_factory):
+@pytest.fixture(scope="module", params=list(LAYERS))
+def setup(tmp_path_factory, request):
     from bittle_rl_controller import export
     tmp = tmp_path_factory.mktemp("paws")
-    pack, _ = export.build_pack(RUN)
+    pack, _ = export.build_pack(os.path.join(ROOT, "pretrained", request.param))
     exe, blob = str(tmp / "fw_harness"), str(tmp / "policy.bin")
     subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", *FLAGS, "-o", exe, os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
     with open(blob, "wb") as f:
@@ -38,7 +38,7 @@ def test_pack_fits_and_selftest(setup):
     assert pack.obs_size == 40 and pack.act_size == 12
     assert os.path.getsize(blob) <= export.FIRMWARE_BLOB_MAX
     out = subprocess.run([exe, "selftest", blob], capture_output=True, text=True, check=True).stdout.split()
-    assert out[0] == "OK" and out[1] == "bittle_rough" and float(out[2]) < 1e-5, out
+    assert out[0] == "OK" and out[1] == pack.name and float(out[2]) < 1e-5, out
 
 
 @pytest.mark.parametrize("seed", [0, 1])
@@ -46,7 +46,7 @@ def test_paw_layer_matches_env(setup, seed):
     """Same raw actions and commands through the C++ code: joint targets, next observation and policy output as in the env."""
     from bittle_rl_controller import evaluate
     _, pack, exe, blob = setup
-    cfg, params_path, xml = evaluate.load_run(RUN)
+    cfg, params_path, xml = evaluate.load_run(os.path.join(ROOT, "pretrained", pack.name))
     sched = evaluate.program_schedule(*PROGRAM, drops=DROPS, lifts=LIFTS)
     r = evaluate.rollout(cfg, params_path, xml, seed=seed, cmd_schedule=sched)
     assert np.abs(r["obs"][:, 22:30]).max(0).min() > 0.2                 # every correction is used
@@ -84,10 +84,10 @@ def test_header_matches_the_flags_and_the_other_policies_stay(setup, tmp_path):
         assert re.search(rf"#define {name} {re.escape(value or '1')}\b", text), name
     for d in ("POLICY_OBS_SIZE 40", "POLICY_ACT_SIZE 12", "POLICY_CMD_VX_MAX_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
         assert f"#define {d}" in text, d
-    layers = [int(v) for name in ("LAYER_IN", "LAYER_OUT") for v in re.search(rf"int {name}\[4\] = {{\s*([^}}]*)}}", text)[1].split(",")]
-    assert layers == [40, 128, 64, 32, 128, 64, 32, 12] and "POLICY_FORMAT_VERSION 3" in text      # only the 12 real outputs
+    layers = [int(v) for name in ("LAYER_IN", "LAYER_OUT") for v in re.search(rf"int {name}\[\d\] = {{\s*([^}}]*)}}", text)[1].split(",")]
+    assert layers == LAYERS[pack.name] and "POLICY_FORMAT_VERSION 3" in text      # only the 12 real outputs
     w = np.array([float(v.strip(" f\n")) for v in re.search(r"L0_W\[\d+\] = {([^}]*)}", text)[1].split(",")], np.float32)
-    assert np.array_equal(w.reshape(128, 40), pack.layers[0][0].T)        # one neuron after the other
+    assert np.array_equal(w.reshape(-1, 40), pack.layers[0][0].T)        # one neuron after the other
     assert "IK_PAWS" not in open(os.path.join(ROOT, "firmware", "bittle_rl_dualshock", "policy_weights.h")).read()
 
 
@@ -119,9 +119,10 @@ def test_make_sketch_swaps_only_the_policy(tmp_path):
         ms.make("nothing_there", "bittle_rl_dev", root=str(tmp_path), need_drivers=False)
 
 
-@pytest.mark.parametrize("header", ["firmware/bittle_rl_dualshock/policy_weights.h", "pretrained/bittle_rough/export/policy_weights.h"])
+@pytest.mark.parametrize("header", ["firmware/bittle_rl_dualshock/policy_weights.h", "pretrained/bittle_rough/export/policy_weights.h",
+                                    "pretrained/bittle_stairs_64/export/policy_weights.h"])
 def test_the_sketches_accept_the_header(tmp_path, header):
-    """The checks at the top of both sketches (format, sizes) with the shipped and the bittle_rough header."""
+    """The checks at the top of both sketches (format, sizes) with the shipped header and those for rough ground."""
     checks = []
     for sketch in ("bittle_rl_dualshock", "bittle_rl_dev"):
         text = open(os.path.join(ROOT, "firmware", sketch, sketch + ".ino")).read()

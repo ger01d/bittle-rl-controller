@@ -23,23 +23,39 @@ def renamed(run, name):
     return blob + struct.pack("<I", zlib.crc32(blob))
 
 
+STEP = ["-DIK_LEAN=2"]
+PAWS = ["-DIK_PAWS", "-DIK_PAW_RANGE_CM=2.0f", "-DIK_PAW_RATE_S=0.15f", "-DIK_SWING_H_FRONT=1.5f", "-DIK_SWING_H_REAR=2.0f"]
+
+
 @pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
-def test_uploads_on_a_simulated_flash(tmp_path):
-    files = {"policy_a": "bittle_step_64_48_32", "policy_b": "bittle_step_64_48_32", "big": "bittle_step"}
+@pytest.mark.parametrize("flags, small, big, in_ram", [(STEP, "bittle_step_64_48_32", "bittle_step", False),
+                                                       (PAWS, "bittle_stairs_64", "bittle_rough", True)])
+def test_uploads_on_a_simulated_flash(tmp_path, flags, small, big, in_ram):
+    files = {"policy_a": small, "policy_b": small, "big": big}
     for name, run in files.items():
         (tmp_path / name).write_bytes(renamed(run, name))
-    assert (tmp_path / "big").stat().st_size > 69632      # the limit of firmware 1.2
+    assert (tmp_path / "big").stat().st_size > 65536
+    assert ((tmp_path / "policy_a").stat().st_size < 32768) == in_ram     # the harness checks that these weights go to RAM
     exe = str(tmp_path / "store_harness")
     subprocess.run(["g++", "-O1", "-g", "-fsanitize=address,undefined", "-std=c++17", "-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY",
-                    "-DIK_LEAN=2", "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-I", os.path.join(ROOT, "tests", "esp_stub"),
+                    "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", *flags, "-I", os.path.join(ROOT, "tests", "esp_stub"),
                     "-o", exe, os.path.join(ROOT, "tests", "store_harness.cpp")], check=True)
     out = subprocess.run([exe] + [str(tmp_path / n) for n in files], capture_output=True, text=True)
     assert out.stdout.startswith("OK"), out.stdout + out.stderr[-2000:]
     assert out.returncode == 0
 
 
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
+def test_sensor_in_one_transfer(tmp_path):
+    exe = str(tmp_path / "imu_harness")
+    subprocess.run(["g++", "-O1", "-g", "-fsanitize=address,undefined", "-std=c++17", "-Wall", "-I", os.path.join(ROOT, "tests", "esp_stub"),
+                    "-o", exe, os.path.join(ROOT, "tests", "imu_harness.cpp")], check=True)
+    out = subprocess.run([exe], capture_output=True, text=True)
+    assert out.returncode == 0 and out.stdout.startswith("OK"), out.stdout + out.stderr[-2000:]
+
+
 def test_both_firmwares_share_the_store_and_the_flash_layout():
-    for f in ("policy_store.h", "partitions.csv"):
+    for f in ("policy_store.h", "imu_burst.h", "step_timing.h", "partitions.csv"):
         assert open(os.path.join(FW[0], f)).read() == open(os.path.join(FW[1], f)).read(), f
     rows = [[c.strip() for c in line.split(",")] for line in open(os.path.join(FW[0], "partitions.csv"))
             if line.strip() and not line.startswith("#")]

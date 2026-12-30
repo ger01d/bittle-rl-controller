@@ -1,6 +1,6 @@
 // Uploaded policies: received over USB or Bluetooth, stored in the flash partition "policy" (partitions.csv).
-// The network runs straight from the memory-mapped flash, like the compiled-in one: it needs no RAM, and any policy
-// up to 128 kB fits. Two slots: a new policy goes into the free one and becomes active only after its CRC and its
+// Any policy up to 128 kB fits and runs from the memory-mapped flash, like the compiled-in one; the weights of a small
+// network are copied to RAM (PolicyRam). Two slots: a new policy goes into the free one and becomes active only after its CRC and its
 // self-test passed, so a broken upload never costs the policy that works.
 // A new firmware build starts with its compiled-in policy again (the choice is tied to the build).
 // Identical in both sketches; tests/store_harness.cpp runs it on the host against a simulated flash.
@@ -11,6 +11,35 @@
 
 #define POLICY_SLOT_BYTES 0x20000u        // 128 kB, two slots
 #define POLICY_SECTOR 4096u
+#define POLICY_RAM_MAX 32768u             // larger networks stay in the flash
+#define POLICY_RAM_RESERVE 40960u         // heap that must stay free for Bluetooth and the rest
+
+// Weights in RAM: the network does not wait for the flash and its 32 kB cache. Call load() after every change of `pol`.
+class PolicyRam {
+ public:
+  ~PolicyRam() { free(buf); }
+  // Copies the weights and lets `pol` use the copy. False: too large or not enough memory, `pol` keeps reading the flash
+  // (same results, only slower).
+  bool load(PolicyCfg &pol) {
+    free(buf); buf = nullptr;             // `pol` has just been set and points to the flash
+    size_t bytes = 0;
+    for (int k = 0; k < pol.nLayers; k++) bytes += (size_t)(pol.layerIn[k] + 1) * pol.layerOut[k] * sizeof(float);
+    if (bytes > POLICY_RAM_MAX || ESP.getFreeHeap() < bytes + POLICY_RAM_RESERVE) return false;
+    buf = (float *)malloc(bytes);
+    if (!buf) return false;
+    float *to = buf;
+    for (int k = 0; k < pol.nLayers; k++) {
+      size_t nW = (size_t)pol.layerIn[k] * pol.layerOut[k], nB = pol.layerOut[k];
+      memcpy(to, pol.W[k], nW * sizeof(float)); pol.W[k] = to; to += nW;
+      memcpy(to, pol.B[k], nB * sizeof(float)); pol.B[k] = to; to += nB;
+    }
+    return true;
+  }
+  bool used() const { return buf != nullptr; }
+
+ private:
+  float *buf = nullptr;
+};
 
 class PolicyStore {
  public:
@@ -116,6 +145,16 @@ class PolicyStore {
   size_t wLen = 0, wPos = 0, wErased = 0;
 };
 
+// After a broken transfer: drops what is still arriving, or the rest of the file would be read as commands.
+inline void dropInput(Stream &port) {
+  uint8_t b[32];
+  for (unsigned long quiet = millis(); millis() - quiet < 500;) {
+    int n = port.available();
+    if (n > 0) { port.readBytes(b, n < 32 ? n : 32); quiet = millis(); }
+    else delay(1);
+  }
+}
+
 // The `U <size> <crc32 hex>` transfer: "READY <chunk>", then chunks, each answered with "OK <total>".
 // sink(data, n, total) gets every chunk and returns an error text or nullptr. Returns true when all bytes arrived
 // and the CRC matches; otherwise the "ERR ..." line has been sent.
@@ -134,10 +173,10 @@ bool receiveUpload(Stream &port, size_t size, uint32_t crcWanted, Sink sink) {
       if (n > 0) got += port.readBytes(buf + got, (size_t)n < want - got ? (size_t)n : want - got);
       else delay(1);
     }
-    if (got != want) { port.printf("ERR timeout at %u\n", (unsigned)total); return false; }
+    if (got != want) { dropInput(port); port.printf("ERR timeout at %u\n", (unsigned)total); return false; }
     crc = crc32Update(crc, buf, got);
     const char *err = sink(buf, got, total);
-    if (err) { port.printf("ERR %s\n", err); return false; }
+    if (err) { dropInput(port); port.printf("ERR %s\n", err); return false; }
     total += got;
     port.printf("OK %u\n", (unsigned)total);
   }

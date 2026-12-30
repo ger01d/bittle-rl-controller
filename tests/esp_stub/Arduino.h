@@ -19,8 +19,11 @@ struct Stub {
   bool havePartition = true, nvsBroken = false;
   int maps = 0;
   unsigned long now = 0;
+  uint32_t freeHeap = 120000;
 };
 inline Stub stub;
+struct EspClass { uint32_t getFreeHeap() { return stub.freeHeap; } };
+inline EspClass ESP;
 inline unsigned long millis() { return stub.now; }
 inline void delay(unsigned long ms) { stub.now += ms; }
 
