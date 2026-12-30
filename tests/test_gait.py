@@ -68,6 +68,24 @@ def test_feedforward_speed_model_and_curves():
     assert float(g.k_speed(0.25)) == pytest.approx(g.K_SPEED)
 
 
+def test_tight_turns_and_turning_on_the_spot():
+    ff = lambda v, w: np.asarray(g.feedforward_params(jp.float32(v), jp.float32(w)))
+    a = ff(0.0, 1.0)                                           # on the spot to the left: left legs backward, right legs forward
+    assert a[0] == pytest.approx(-a[1]) and a[0] < -3.0 and a[0] == a[2] and a[1] == a[3]
+    np.testing.assert_allclose(ff(0.0, -1.0)[:4], -a[:4], rtol=1e-6)
+    assert ff(0.0, 0.4)[6] > a[6] and float(g.direction_target(jp.array(a))) == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_allclose(ff(0.0, 0.0)[:4], 0.0)
+    for v in (0.05, 0.1, -0.1):                                # no jump at KAPPA_PIVOT, none towards v = 0, mirrored
+        k = g.KAPPA_PIVOT * abs(v)
+        np.testing.assert_allclose(ff(v, k * 0.9999), ff(v, k * 1.0001), atol=5e-3)
+        np.testing.assert_allclose(ff(v, 0.8)[[1, 0, 3, 2]], ff(v, -0.8)[:4], rtol=1e-6)
+        left, right = ff(v, 0.8)[:2]
+        assert left < right                                    # + always turns to the left, also backward
+    np.testing.assert_allclose(ff(1e-3, 0.8)[:4], ff(0.0, 0.8)[:4], atol=0.1)
+    assert float(g.yaw_limit(0.0, 1.2, 3.5)) == pytest.approx(1.2) and float(g.yaw_limit(-0.2, 1.2, 3.5)) == pytest.approx(0.5)
+    assert float(g.yaw_limit(0.0, 1.2, 3.5, 1.0, 0.45)) == pytest.approx(0.54)
+
+
 def test_residual_ranges_and_rate_limit():
     p = np.asarray(g.params_ff_residual(jp.float32(0.055), jp.float32(0.0), jp.array([0.0] * 6 + [1.0, 0.0, 1.0])))
     assert p[6] == pytest.approx(1.5 * 1.3) and p[8] == pytest.approx(0.5)            # relative T, lam -> trot

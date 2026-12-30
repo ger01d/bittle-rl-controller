@@ -74,6 +74,9 @@ def _bounds(n):
 #   curvature  kappa ~= KAPPA_PIVOT * (1 - r), r = inner / outer step length
 K_SPEED = 0.0265            # [m/s per cm/s]
 KAPPA_PIVOT = 4.5           # [1/m] curvature with the inner legs standing (r = 0)
+#   tighter, down to turning on the spot (v = 0): the inner side steps the other way. Side speeds v +- (TURN_ARM * |yaw|
+#   + (1 - KAPPA_PIVOT * TURN_ARM) * v), without a jump at KAPPA_PIVOT
+TURN_ARM = 0.1325           # [m] on the spot: side speed / yaw rate (yaw rate ~= 0.2 rad/cm * L / T)
 FF_T = 1.5                  # the original cycle [s]; shorter only when the outer step would exceed FF_L_OUT_MAX
 FF_L_OUT_MAX = 3.5          # the original step length [cm]
 FF_H = (0.5, 2.0)           # the original swing heights front / rear [cm]
@@ -204,6 +207,12 @@ def lift_speed(cmd, lift, lift_max, vx_range, lift_vx_range, slow_power=1.0):
     return jp.stack([vx_new, omega])
 
 
+def yaw_limit(v, yaw_max, per_v, lift_fraction=0.0, lift_factor=1.0):
+    """Highest turning command [rad/s]: yaw_max on the spot, less with the speed; with full lift only lift_factor of it."""
+    f = jp.clip(lift_fraction, 0.0, 1.0)
+    return jp.maximum(yaw_max - per_v * jp.abs(v), 0.0) * (1.0 - (1.0 - lift_factor) * f)
+
+
 def swing_heights(params, lift=None):
     """Swing height per leg (LF RF LB RB) [cm]: the gait parameters plus the lift."""
     front, rear = params[4], params[5]
@@ -272,7 +281,7 @@ def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
     """Commanded speed [m/s] and yaw rate [rad/s] -> the original gait as 9 parameters.
     Curvature kappa = yaw / v (+ = left); the inner side steps r times as far as the outer. The
     cycle stays FF_T unless the outer step would exceed FF_L_OUT_MAX, then it gets shorter
-    (down to T_MIN). drop [cm]: lowered body, flatter rear swing."""
+    (down to T_MIN). Tighter than KAPPA_PIVOT, or on the spot (v = 0): the inner side steps backward. drop [cm]: lowered body, flatter rear swing."""
     av = jp.abs(v_cmd)
     sgn = jp.where(v_cmd < 0, -1.0, 1.0)
     kappa = jp.where(av > 1e-4, yaw_cmd / jp.where(av > 1e-4, v_cmd, 1.0), 0.0)
@@ -281,8 +290,15 @@ def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
     T = jp.clip(l_mean_max * K_SPEED / jp.maximum(av, 1e-4), T_MIN, FF_T)
     l_mean = av * T / K_SPEED
     outer, inner = 2.0 * l_mean / (1.0 + r), 2.0 * l_mean * r / (1.0 + r)
-    left = jp.where(kappa > 0, inner, outer)
-    right = jp.where(kappa > 0, outer, inner)
+    tight = jp.abs(yaw_cmd) > KAPPA_PIVOT * av + 1e-6
+    d = TURN_ARM * jp.abs(yaw_cmd) + (1.0 - KAPPA_PIVOT * TURN_ARM) * av
+    T_tight = jp.clip(FF_L_OUT_MAX * K_SPEED / jp.maximum(av + d, 1e-4), T_MIN, FF_T)
+    T = jp.where(tight, T_tight, T)
+    outer = jp.where(tight, (av + d) * T_tight / K_SPEED, outer)
+    inner = jp.where(tight, (av - d) * T_tight / K_SPEED, inner)
+    to_left = jp.where(av > 1e-4, kappa > 0, yaw_cmd > 0)
+    left = jp.where(to_left, inner, outer)
+    right = jp.where(to_left, outer, inner)
     L = sgn * jp.stack([left, right, left, right])
     h_rear = jp.asarray(FF_H[1]) if drop is None else FF_H[1] - DROP_H_REAR * drop
     rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(LAM_FF)])

@@ -45,7 +45,8 @@ def test_overrides_parse_json():
 # Control rate, paw corrections, uneven ground: newer than every released run. In their configs the settings must have
 # these values, which change nothing (or are not used).
 NEWER = {"reward": {"fac_paw_smooth": 1.0, "fac_body_height": 0.0}, "ppo": {"gae_lambda": 0.95},
-         "command": {"p_lift_edges": 0.0},
+         "command": {"p_lift_edges": 0.0, "yaw_max": 0.0, "yaw_max_per_v": 3.5, "yaw_lift_factor": 0.45, "p_spin": 0.0, "spin_min": 0.2,
+                     "yaw_track_rel": 0.0},
          "model": {"control_hz": 50, "timestep": 0.004, "friction_cone": "pyramidal", "solver_steps": 4, "solver_ls_steps": 8,
                    "impratio": 1.0, "contacts": "all", "act_delay_ms": None, "ik_mode": "params", "ik_paw_range_cm": 2.0,
                    "ik_paw_rate_s": 0.15, "ik_swing_h_cm": [1.5, 2.0], "ik_level": False,

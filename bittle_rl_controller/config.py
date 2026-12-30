@@ -51,6 +51,14 @@ DEFAULTS = {
         "curv_max": 2.5,               # curvature kappa ~ U(+-curv_max) [1/m] (+ = left); 0 = straight only
         "p_straight": 0.25,            # probability of kappa = 0
         "yaw_obs_scale": 0.25,         # obs = omega / yaw_obs_scale, omega = kappa * vx
+        # Tight turns and turning on the spot: with yaw_max > 0 the turning command is a yaw rate of its own instead of a
+        # curvature. |omega| <= yaw_max - yaw_max_per_v * |vx|, with full R2 only yaw_lift_factor of it.
+        "yaw_max": 0.0,                # highest yaw rate [rad/s], on the spot; 0 = off (curvature up to curv_max)
+        "yaw_max_per_v": 3.5,          # less by this much per m/s [rad/m]
+        "yaw_lift_factor": 0.45,
+        "p_spin": 0.0,                 # probability of turning on the spot (vx = 0) with +-U(spin_min, yaw_max)
+        "spin_min": 0.2,
+        "yaw_track_rel": 0.0,          # yaw reward: fast turns may miss by this fraction more
         "vx_back_range": [-0.20, -0.03],   # backward speed [m/s]; [] = forward only
         "p_back": 0.3,                 # probability of a backward command
         "curv_back": True,             # curves also when walking backward

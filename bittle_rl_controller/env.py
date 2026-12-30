@@ -90,12 +90,13 @@ def paw_contact_hysteresis(paw_z, in_air_prev, down_h, lift_h):
     return 1.0 - in_air, in_air
 
 
-def yaw_track_reward(yaw_ema_prev, yaw_rate, cmd_yaw, alpha, sigma, fac):
+def yaw_track_reward(yaw_ema_prev, yaw_rate, cmd_yaw, alpha, sigma, fac, rel=0.0):
     """Yaw-rate tracking: fac * exp(-(yaw_ema - cmd_yaw)^2 / sigma^2). yaw_ema is an EMA of the body
     yaw rate (alpha = dt / tau), so the gait's per-step yaw wobble is not punished, only the mean
-    turning. Returns (reward, new_yaw_ema)."""
+    turning. rel: fast turns may miss by this fraction more (sigma^2 + (rel * cmd)^2). Returns (reward, new_yaw_ema)."""
     yaw_ema = yaw_ema_prev + alpha * (yaw_rate - yaw_ema_prev)
-    return fac * jp.exp(-jp.square(yaw_ema - cmd_yaw) / (sigma * sigma)), yaw_ema
+    var = sigma * sigma if rel == 0.0 else sigma * sigma + jp.square(rel * cmd_yaw)
+    return fac * jp.exp(-jp.square(yaw_ema - cmd_yaw) / var), yaw_ema
 
 
 def slew_penalty(targets, prev_targets, dt, limit, fac):
@@ -115,8 +116,8 @@ def heading_penalty(quat, lateral_vel, fac_heading, fac_lateral, yaw_clip=None):
 
 def vel_tracking_reward(speed, target, fac):
     """Tent around the target speed: fac at speed == target, 0 at standing and at 2x target.
-    Width |target|, so a backward (negative) command works the same way."""
-    return fac * jp.maximum(0.0, 1.0 - jp.abs(speed - target) / jp.abs(target))
+    Width |target|, so a backward (negative) command works the same way; on the spot (target 0) 0.05 m/s."""
+    return fac * jp.maximum(0.0, 1.0 - jp.abs(speed - target) / jp.where(target == 0.0, 0.05, jp.abs(target)))
 
 
 def terminal_reward(fallen, reward_raw, dt, fall_cost):
@@ -179,7 +180,9 @@ class BittleEnv(Env):
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
                  cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0), cmd_lift_vx_range=(),
-                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, cmd_p_lift_edges: float = 0.0, servo_error_deg: float = 0.0,
+                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, cmd_p_lift_edges: float = 0.0,
+                 cmd_yaw_max: float = 0.0, cmd_yaw_max_per_v: float = 3.5, cmd_yaw_lift_factor: float = 0.45,
+                 cmd_p_spin: float = 0.0, cmd_spin_min: float = 0.2, fac_yaw_track_rel: float = 0.0, servo_error_deg: float = 0.0,
                  cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params",
                  ik_paw_range_cm: float = 2.0, ik_paw_rate_s: float = 0.15,
                  ik_swing_h_cm=(1.5, 2.0), ik_level: bool = False,
@@ -230,11 +233,16 @@ class BittleEnv(Env):
             self._sched_t = jp.array([t for t, _, _ in sched])
             self._sched_v = jp.array([v for _, v, _ in sched])
             self._sched_k = jp.array([k for _, _, k in sched])
-            if any(k != 0.0 for _, _, k in sched):
-                self._curv_max = max(self._curv_max, max(abs(k) for _, _, k in sched))
+            if any(k != 0.0 for _, v, k in sched if v != 0.0):
+                self._curv_max = max(self._curv_max, max(abs(k) for _, v, k in sched if v != 0.0))
         else:
             self._sched_t = None
         self._curv_on = self._curv_max > 0.0
+        # turning command: yaw rate instead of curvature, also on the spot (random commands)
+        self._yaw_max, self._yaw_per_v, self._yaw_lift = float(cmd_yaw_max), float(cmd_yaw_max_per_v), float(cmd_yaw_lift_factor)
+        self._p_spin, self._spin_min, self._yaw_track_rel = float(cmd_p_spin), float(cmd_spin_min), float(fac_yaw_track_rel)
+        if self._p_spin > 0.0 and not (self._curv_on and self._spin_min < self._yaw_max):
+            raise ValueError("command.p_spin needs command.curv_max > 0 and command.yaw_max > spin_min")
         self._drop_max = float(cmd_drop_max_cm)
         self._drop_on = self._drop_max > 0.0
         self._p_drop_zero, self._p_drop_full = float(cmd_p_drop_zero), float(cmd_p_drop_full)
@@ -390,10 +398,10 @@ class BittleEnv(Env):
 
     # ------------------------------------------------------------------ command
     def _schedule_cmd(self, t):
-        """[vx, omega = kappa * vx] of the schedule at episode time t."""
+        """[vx, omega = kappa * vx] of the schedule at episode time t; vx = 0: the third value is omega (on the spot)."""
         idx = jp.clip(jp.searchsorted(self._sched_t, t, side="right") - 1, 0, self._sched_t.shape[0] - 1)
         vx = self._sched_v[idx]
-        return jp.array([vx, self._sched_k[idx] * vx])
+        return jp.array([vx, self._sched_k[idx] * jp.where(vx == 0.0, 1.0, vx)])
 
     def _sample_cmd(self, key):
         lo, hi = self._cmd_vx_range
@@ -413,6 +421,14 @@ class BittleEnv(Env):
             vx = jp.where(back, vx_b, vx)
             if not self._curv_back:
                 kappa = jp.where(back, 0.0, kappa)
+        if self._yaw_max > 0.0:            # u in +-1 = kappa / curv_max; more gentle than tight turns
+            u = kappa / self._curv_max
+            omega = jp.sign(u) * jp.abs(u) ** 1.5 * ik_gait_gen.yaw_limit(vx, self._yaw_max, self._yaw_per_v)
+            k_p, k_w = jax.random.split(jax.random.fold_in(key, 9))
+            spin = jax.random.uniform(k_p, ()) < self._p_spin
+            w = jax.random.uniform(k_w, (), minval=-1.0, maxval=1.0)
+            w = jp.where(w < 0.0, -1.0, 1.0) * (self._spin_min + jp.abs(w) * (self._yaw_max - self._spin_min))
+            return jp.array([jp.where(spin, 0.0, vx), jp.where(spin, w, omega)])
         return jp.array([vx, kappa * vx])
 
     def _sample_timer(self, key):
@@ -539,7 +555,11 @@ class BittleEnv(Env):
         speed range (firmware stick mapping); otherwise unchanged."""
         if not self._lift_vx_on:
             return cmd
-        return ik_gait_gen.lift_speed(cmd, lift, self._lift_max, self._cmd_vx_range, self._lift_vx, self._lift_slow_power)
+        cmd = ik_gait_gen.lift_speed(cmd, lift, self._lift_max, self._cmd_vx_range, self._lift_vx, self._lift_slow_power)
+        if self._yaw_max > 0.0:            # turns slower with higher steps too
+            lim = ik_gait_gen.yaw_limit(cmd[0], self._yaw_max, self._yaw_per_v, lift / self._lift_max, self._yaw_lift)
+            cmd = cmd.at[1].set(jp.clip(cmd[1], -lim, lim))
+        return cmd
 
     # ------------------------------------------------------------------ reset / step
     def reset(self, rng: jp.ndarray) -> State:
@@ -825,7 +845,7 @@ class BittleEnv(Env):
         body_angvel = sim_state.cvel[self._body_id, :3]
         reward_yaw_track, yaw_ema = yaw_track_reward(ep["yaw_ema"], body_angvel[2], cmd_cur[1],
                                                      self._yaw_track_alpha, self._yaw_track_sigma,
-                                                     self._fac_yaw_track)
+                                                     self._fac_yaw_track, self._yaw_track_rel)
         roll = up_vec[1]
         if ground is not None:             # on a side slope anything between level and parallel to the ground is fine
             side = self._terrain.normal(ground, sim_state.xpos[self._body_id, :2])[1]
@@ -1054,6 +1074,9 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
               cmd_lift_vx_range=tuple(c.get("lift_vx_range") or ()), cmd_lift_backward=c.get("lift_backward", True),
               cmd_lift_slow_power=c.get("lift_slow_power", 1.0), cmd_p_lift_edges=c.get("p_lift_edges", 0.0),
+              cmd_yaw_max=c.get("yaw_max", 0.0), cmd_yaw_max_per_v=c.get("yaw_max_per_v", 3.5),
+              cmd_yaw_lift_factor=c.get("yaw_lift_factor", 0.45), cmd_p_spin=c.get("p_spin", 0.0),
+              cmd_spin_min=c.get("spin_min", 0.2), fac_yaw_track_rel=c.get("yaw_track_rel", 0.0),
               servo_error_deg=mdl.get("servo_error_deg", 0.0), cog_rand_mm=mdl.get("cog_rand_mm", (0.0, 0.0)),
               control_hz=mdl.get("control_hz", 50), act_delay_ms=mdl.get("act_delay_ms"), ik_mode=mdl.get("ik_mode", "params"),
               ik_paw_range_cm=mdl.get("ik_paw_range_cm", 2.0), ik_paw_rate_s=mdl.get("ik_paw_rate_s", 0.15),

@@ -409,3 +409,30 @@ def test_driver_pulls_r2_on_edges(tmp_path):
         assert (lift[drop > 0] < top - 1e-3).all()
     with pytest.raises(ValueError, match="p_lift_edges"):
         _env(tmp_path, dict(cfg, terrain=dict(cfg["terrain"], enabled=False, walls=False, stair_share=0.0)))
+
+
+def test_turning_commands(tmp_path):
+    """command.yaw_max: own yaw rate up to the limit for the speed, some commands on the spot; the basic gait turns there by
+    itself and the reward stays finite."""
+    cfg = _cfg("bittle_turn_64")
+    c = cfg["command"]
+    env = _env(tmp_path, cfg)
+    cmd = np.asarray(jax.vmap(env._sample_cmd)(jax.random.split(jax.random.PRNGKey(0), 20000)))
+    spot = cmd[:, 0] == 0
+    assert spot.mean() == pytest.approx(c["p_spin"], abs=0.01)
+    assert (np.abs(cmd[spot, 1]) >= c["spin_min"]).all() and np.abs(cmd[spot, 1]).max() == pytest.approx(c["yaw_max"], abs=0.02)
+    lim = c["yaw_max"] - c["yaw_max_per_v"] * np.abs(cmd[:, 0])
+    assert (np.abs(cmd[:, 1]) <= lim + 1e-5).all() and (np.abs(cmd[~spot, 1]) > 0.8 * lim[~spot]).mean() > 0.05
+    assert (cmd[~spot, 1] == 0).mean() == pytest.approx(c["p_straight"], abs=0.02)
+    full = np.asarray(jax.vmap(lambda a: env._lift_cmd(a, c["lift_max_cm"]))(jp.asarray(cmd)))
+    assert np.abs(full[:, 1]).max() <= c["yaw_max"] * c["yaw_lift_factor"] + 1e-5
+    env = _env(tmp_path, cfg, cmd_schedule=[(0.0, 0.0, 0.8)], ground=Terrain.make())
+    s = env.reset(jax.random.PRNGKey(0))
+
+    def step(s, _):
+        s = env.step(s, jp.zeros(12))
+        return s, (s.pipeline_state.q, s.reward, s.info["cmd"])
+    q, r, cc = [np.asarray(v) for v in jax.jit(lambda s: jax.lax.scan(step, s, None, length=250))(s)[1]]
+    yaw = np.unwrap(2 * np.arctan2(q[:, 6], q[:, 3]))
+    assert np.isfinite(r).all() and np.allclose(cc, [0.0, 0.8])
+    assert 0.6 < (yaw[-1] - yaw[50]) / 4.0 < 1.0 and np.linalg.norm(q[-1, :2] - q[50, :2]) < 0.05

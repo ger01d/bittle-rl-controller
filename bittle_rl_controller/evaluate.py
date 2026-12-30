@@ -195,8 +195,8 @@ def segment_report(r, settle_s=1.0):
         clear = paw_clearance(r["paw_pos"][i0:i1, :, 2])
         rows.append({"drop": drop, "lift": lift, "clearance_front_mm": clear[0], "clearance_rear_mm": clear[1],
                      "belly_mm": float(z[i0:i1].mean() * 1000) - BELLY_BELOW_BODY_MM,
-                     "t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / v_cmd,     # + = faster than commanded (also backward)
-                     "kappa": kappa, "yaw_cmd": kappa * v_cmd, "yaw": w,
+                     "t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / (v_cmd or np.nan),     # + = faster than commanded (also backward)
+                     "kappa": kappa, "yaw_cmd": kappa * (v_cmd or 1.0), "yaw": w,
                      "radius": float(v / w) if abs(w) > 1e-4 and abs(v) > 0.005 else float("inf")})
     return rows
 

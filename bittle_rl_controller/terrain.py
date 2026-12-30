@@ -132,8 +132,9 @@ class Terrain:
         """Difficulty of the next episode. way: distance walked along the commanded path [m]."""
         if not self.curriculum:
             return jax.random.uniform(key, ())
-        good = ~fell & (way > 0.75 * way_commanded)
-        bad = fell | (way < 0.4 * way_commanded)
+        moved = way_commanded > 0.05       # an episode of only turning on the spot says nothing about the way
+        good = ~fell & moved & (way > 0.75 * way_commanded)
+        bad = fell | (moved & (way < 0.4 * way_commanded))
         level = jp.maximum(level + self.level_step * (good.astype(jp.float32) - bad.astype(jp.float32)), 0.0)
         return jp.where(level > 1.0, jax.random.uniform(key, ()), level)
 
