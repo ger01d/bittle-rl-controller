@@ -63,22 +63,23 @@ def layout_maps(n_params=9, drop=False, lift=False):
     return np.concatenate(perm).astype(int), np.concatenate(sign).astype(np.float32), act_perm, act_sign
 
 
-def paw_layout_maps(drop=False, lift=False):
+def paw_layout_maps(drop=False, lift=False, rhythm=False):
     """Mirror maps for model.ik_mode "paws": action [paw_x 4, paw_up 4, phase shifts 4],
-    obs [head 22, paw_x 4, paw_up 4, phase sin / cos, shifts 4, (drop, lift), cmd 2]."""
-    act_perm = np.concatenate([LEG_PERM, 4 + LEG_PERM, 8 + LEG_PERM])
-    extra = int(drop) + int(lift)
+    obs [head 22, paw_x 4, paw_up 4, phase sin / cos, shifts 4, (drop, lift), cmd 2]. rhythm (model.ik_rhythm): two more
+    actions at the end and two more obs after the shifts, all unchanged by the mirror."""
+    act_perm = np.concatenate([LEG_PERM, 4 + LEG_PERM, 8 + LEG_PERM, *([[12, 13]] if rhythm else [])])
+    extra = int(drop) + int(lift) + 2 * int(rhythm)
     perm = [np.arange(6), 6 + JOINT_PERM, 14 + JOINT_PERM, 22 + LEG_PERM, 26 + LEG_PERM, [30, 31], 32 + LEG_PERM,
             36 + np.arange(extra + 2)]
     sign = np.ones(36 + extra + 2, np.float32)
     sign[[1, 3, 4, 30, 31, -1]] = -1.0                    # quat x, quat z, roll rate, phase sin / cos, yaw rate
-    return np.concatenate(perm).astype(int), sign, act_perm.astype(int), np.ones(12, np.float32)
+    return np.concatenate(perm).astype(int), sign, act_perm.astype(int), np.ones(len(act_perm), np.float32)
 
 
 def env_maps(env):
     """The mirror maps of an env."""
     if env._paw_mode:
-        return paw_layout_maps(env._drop_on, env._lift_on)
+        return paw_layout_maps(env._drop_on, env._lift_on, env._rhythm)
     return layout_maps(env._ik_npar, env._drop_on, env._lift_on)
 
 

@@ -1,0 +1,5 @@
+# bittle_turn_64_calm with 14 outputs: the network also chooses rhythm and step length, as bittle_step does.
+extends: bittle_turn_64_calm.yaml
+description: "bittle_stride_64: like bittle_turn_64_calm, the network also chooses rhythm and step length"
+model:
+  ik_rhythm: true
