@@ -190,6 +190,30 @@ with these policies.
 | network | 15,800 (`bittle_rough`: 64,000) |
 | inputs, paws and legs, servo model | 16,400 |
 
+### Tight curves and turning on the spot: `bittle_turn_64`
+
+`pretrained/bittle_turn_64` (`configs/bittle_turn_64.yaml`, seed 2) also turns on the spot, up to 69°/s, and walks curves down to
+about 10 cm radius. Same network size, inputs and outputs as `bittle_stairs_64`. **Not yet tested on a robot.**
+
+```bash
+POLICY=bittle_turn_64 firmware/flash_dualshock.sh PORT                 # once over USB: sets up the stick for turning
+```
+
+* **Stick:** sideways = turn on the spot; forward and sideways = the tightest curve at that speed; backward as before (like a car).
+  With full R2 it turns at most 31°/s.
+* **Limit:** yaw rate <= `POLICY_YAW_MAX` - `POLICY_YAW_MAX_PER_V` × speed (1.2 rad/s, 3.5 rad/m; `command.yaw_max`, `yaw_max_per_v`).
+* **Developer firmware:** `G 10 0 1.0` turns on the spot: with speed 0 the second number is the yaw rate [rad/s].
+* The stick mapping belongs to the firmware. In this firmware other uploaded policies turn on the spot too: `bittle_stairs_64` does it on flat
+  ground, but falls on uneven ground at full speed.
+
+| Simulation, 3 runs each of 7 s | `bittle_turn_64` | `bittle_stairs_64` |
+|---|---|---|
+| on the spot 69°/s, flat / bumps / paving, falls | 0 of 18 | 8 of 18 |
+| 6 m track with R2, finished | 22 of 24 | 24 of 24 |
+| the same with the 75° limit | 10 of 12 | 11 of 12 |
+| ... servos after 20 / 30 / 40 ms | 5 / 5 / 3 of 6 | 6 / 6 / 4 of 6 |
+| ... tilt wrong by up to 1.5°, noisy sensor | 4 of 6 | 6 of 6 |
+
 ### Upload a policy without flashing
 
 Works with both firmwares, over Bluetooth or USB. Flash the firmware once over USB (it also sets up the flash area for

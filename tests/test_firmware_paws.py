@@ -1,5 +1,5 @@
 """Paw corrections in the firmware (policy_core.h with IK_PAWS, model.ik_mode "paws") against the env, with the pretrained
-bittle_rough and bittle_stairs_64 policies on their own rough training ground: curves, backward, L2 and R2, also at the same time."""
+bittle_rough, bittle_stairs_64 and bittle_turn_64 (also on the spot) policies on their own rough training ground: curves, backward, L2 and R2, also at the same time."""
 import os
 import re
 import shutil
@@ -11,9 +11,10 @@ import pytest
 from bittle_rl_controller import firmware_model as fm
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-LAYERS = {"bittle_rough": [40, 128, 64, 32, 128, 64, 32, 12], "bittle_stairs_64": [40, 64, 64, 12]}      # in, then out
+LAYERS = {"bittle_rough": [40, 128, 64, 32, 128, 64, 32, 12], "bittle_stairs_64": [40, 64, 64, 12], "bittle_turn_64": [40, 64, 64, 12]}      # in, then out
 pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
 PROGRAM = (1.5, 0.10, 0.0, 0.20, 0.0, 0.15, 2.5, 0.10, -2.5, -0.10, 0.0, -0.05, 2.5, 0.05, 0.0, 0.08, 1.0, 0.10, 0.0)
+SPOT = (1.5, 0.10, 0.0, 0.0, 1.0, 0.0, -1.2, 0.10, -8.0, -0.10, 6.0, 0.0, 0.3, 0.05, 15.0, 0.0, 0.5, 0.10, 0.0)      # v = 0: yaw rate on the spot
 DROPS = (0.0, 0.0, 1.4, 0.0, 0.0, 0.7, 0.0, 0.0, 1.4)
 LIFTS = (1.75, 0.0, 1.75, 0.9, 1.75, 0.0, 1.75, 1.5, 0.0)       # starts lifted; segment 2: L2 pulled while R2 is held
 FLAGS = ["-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY", "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-DIK_PAWS",
@@ -47,7 +48,7 @@ def test_paw_layer_matches_env(setup, seed):
     from bittle_rl_controller import evaluate
     _, pack, exe, blob = setup
     cfg, params_path, xml = evaluate.load_run(os.path.join(ROOT, "pretrained", pack.name))
-    sched = evaluate.program_schedule(*PROGRAM, drops=DROPS, lifts=LIFTS)
+    sched = evaluate.program_schedule(*(SPOT if pack.ik.get("turn") else PROGRAM), drops=DROPS, lifts=LIFTS)
     r = evaluate.rollout(cfg, params_path, xml, seed=seed, cmd_schedule=sched)
     assert np.abs(r["obs"][:, 22:30]).max(0).min() > 0.2                 # every correction is used
     steps, no, na = len(r["act_raw"]) - 1, pack.obs_size, pack.act_size
@@ -120,7 +121,7 @@ def test_make_sketch_swaps_only_the_policy(tmp_path):
 
 
 @pytest.mark.parametrize("header", ["firmware/bittle_rl_dualshock/policy_weights.h", "pretrained/bittle_rough/export/policy_weights.h",
-                                    "pretrained/bittle_stairs_64/export/policy_weights.h"])
+                                    "pretrained/bittle_stairs_64/export/policy_weights.h", "pretrained/bittle_turn_64/export/policy_weights.h"])
 def test_the_sketches_accept_the_header(tmp_path, header):
     """The checks at the top of both sketches (format, sizes) with the shipped header and those for rough ground."""
     checks = []
