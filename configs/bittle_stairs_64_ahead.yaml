@@ -1,0 +1,6 @@
+# bittle_stairs_128_ahead with 64 neurons (3,404 instead of 6,796 numbers), trained from scratch. The best network with 128
+# still climbs without R2 after its 64 least needed neurons are removed; this tests whether 64 are also enough to learn it.
+extends: bittle_stairs_128_ahead.yaml
+description: "bittle_stairs_64_ahead: like bittle_stairs_128_ahead with one hidden layer of 64"
+network:
+  policy_layers: [64]
