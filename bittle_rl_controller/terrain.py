@@ -71,10 +71,10 @@ def _patch(kind, h, seed, fine):
 
 
 @functools.lru_cache(maxsize=4)
-def rough_patches(bump_max_cm, walls=False):
+def rough_patches(bump_max_cm, walls=False, stair_max_cm=0.0):
     """(dilated heights [kinds * LEVELS, n, n], mean heights [kinds * LEVELS][, solid heights]) in m. Dilated: how much
     higher the centre of a paw sits than on the flat floor. walls: also the stairs, and the heights of the ground itself
-    with every gap filled as far as a round paw can't reach into it."""
+    with every gap filled as far as a round paw can't reach into it. stair_max_cm: highest step, 0 = bump_max_cm."""
     from scipy.ndimage import grey_dilation, grey_erosion
     fine = CELL / 3
     k = int(PAW_R / fine)
@@ -82,8 +82,9 @@ def rough_patches(bump_max_cm, walls=False):
     ball = np.where(d <= PAW_R, np.sqrt(np.maximum(PAW_R ** 2 - d ** 2, 0)) - PAW_R, -1.0)
     out, mean, solid = [], [], []
     for i, kind in enumerate(ROUGH + (("stairs",) if walls else ())):
+        top_cm = stair_max_cm if kind == "stairs" and stair_max_cm > 0 else bump_max_cm
         for level in range(LEVELS):
-            z = _patch(kind, bump_max_cm * 0.01 * (level + 1) / LEVELS, 10 + i, fine)
+            z = _patch(kind, top_cm * 0.01 * (level + 1) / LEVELS, 10 + i, fine)
             top = grey_dilation(z, structure=ball, mode="wrap")
             out.append(top[::3, ::3])
             mean.append(z.mean())
@@ -110,10 +111,13 @@ class Terrain:
             raise ValueError("terrain.shares: four values >= 0 [flat, slope, rough, slope + rough]")
         self.shares = self.shares / self.shares.sum()
         self.walls = bool(cfg.get("walls", False))
-        patches, mean, *solid = rough_patches(float(cfg["bump_max_cm"]), self.walls)
+        patches, mean, *solid = rough_patches(float(cfg["bump_max_cm"]), self.walls, float(cfg.get("stair_max_cm", 0.0)))
         self.patches, self.mean = jp.asarray(patches), jp.asarray(mean)
         if self.walls:
             self.solid = jp.asarray(solid[0])
+        self.stair_share = float(cfg.get("stair_share", 0.0))
+        if not 0.0 <= self.stair_share <= 1.0 or (self.stair_share > 0.0 and not self.walls):
+            raise ValueError("terrain.stair_share: 0 .. 1, and only with terrain.walls")
         self.curriculum = bool(cfg.get("curriculum", False))
         self.p_between = float(cfg.get("p_between_plates", 0.0))
         self.grip = tuple(float(v) for v in cfg.get("grip") or ())
@@ -141,6 +145,9 @@ class Terrain:
         kind = jp.array([0, 0, 1, 2, 3])[kind]
         if self.walls:                                     # more edges: 1/8 bumps, 2/8 paving, 2/8 cables, 1/8 small paving, 2/8 stairs
             kind = jp.array([0, 1, 1, 2, 2, 3, STAIRS, STAIRS])[jp.minimum((jax.random.uniform(k[1], ()) * 8).astype(int), 7)]
+        if self.stair_share > 0.0:                         # stairs in this share of the rough ground, the rest as above
+            u = (jax.random.uniform(k[1], ()) - self.stair_share) / max(1.0 - self.stair_share, 1e-6)
+            kind = jp.where(u < 0.0, STAIRS, jp.array([0, 1, 1, 2, 2, 3])[jp.clip((u * 6).astype(int), 0, 5)])
         rough = jp.minimum((level * LEVELS).astype(int), LEVELS - 1)
         slope = self.slope_max * jp.clip(level + jax.random.uniform(k[2], (), minval=-0.1, maxval=0.1), 0.0, 1.0)
         grip = jp.array(0.0)

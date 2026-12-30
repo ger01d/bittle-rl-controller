@@ -156,6 +156,8 @@ DEFAULTS = {
         # Real edges: paving and stairs stop a paw that arrives too low (a second, movable plane per paw). false: only the
         # ground's height under each paw counts, so a low paw is lifted up through the edge. true also adds stairs.
         "walls": False,
+        "stair_max_cm": 0.0,           # with walls: highest step of the stairs, 0 = bump_max_cm
+        "stair_share": 0.0,            # with walls: stairs in this share of the rough ground, 0 = 1/4
         "level_start": 0.3,            # first difficulty: U(0, this)
         "level_step": 0.1,
         "shares": [0.25, 0.25, 0.25, 0.25],   # flat, slope, rough, slope + rough

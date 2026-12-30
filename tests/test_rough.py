@@ -337,3 +337,20 @@ def test_walls_off_changes_nothing():
     cfg = _cfg("bittle_rough_hard")
     assert "wall_LF" not in physics.build_model_xml(cfg["model"], terrain=True)
     assert Terrain(cfg["terrain"]).patches.shape[0] == 4 * LEVELS
+
+
+def test_more_and_higher_stairs():
+    cfg = dict(config.DEFAULTS["terrain"], walls=True, bump_max_cm=2.0, curriculum=False)
+    old, new = Terrain(cfg), Terrain(dict(cfg, stair_max_cm=3.0, stair_share=0.46, shares=[0.15, 0.2, 0.35, 0.3]))
+    top = np.asarray(new.patches).max((1, 2))
+    np.testing.assert_allclose(top[STAIRS * LEVELS:], 4 * 0.03 * np.arange(1, LEVELS + 1) / LEVELS, atol=1e-4)
+    np.testing.assert_array_equal(new.patches[:STAIRS * LEVELS], old.patches[:STAIRS * LEVELS])
+    keys = jax.random.split(jax.random.PRNGKey(0), 20000)
+    for terrain, share in ((old, 0.125), (new, 0.65 * 0.46)):
+        g = jax.vmap(lambda k: terrain.sample(k, jp.float32(0.9)))(keys)
+        kind, rough = np.asarray(g["patch"]) // LEVELS, np.asarray(g["rough"]) > 0
+        assert abs(((kind == STAIRS) & rough).mean() - share) < 0.01
+        rest = np.bincount(kind[rough & (kind != STAIRS)], minlength=4) / (rough & (kind != STAIRS)).sum()
+        np.testing.assert_allclose(rest, [1 / 6, 1 / 3, 1 / 3, 1 / 6], atol=0.02)
+    with pytest.raises(ValueError, match="stair_share"):
+        Terrain(dict(cfg, walls=False, stair_share=0.3))
