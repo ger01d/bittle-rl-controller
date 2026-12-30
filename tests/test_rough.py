@@ -436,3 +436,25 @@ def test_turning_commands(tmp_path):
     yaw = np.unwrap(2 * np.arctan2(q[:, 6], q[:, 3]))
     assert np.isfinite(r).all() and np.allclose(cc, [0.0, 0.8])
     assert 0.6 < (yaw[-1] - yaw[50]) / 4.0 < 1.0 and np.linalg.norm(q[-1, :2] - q[50, :2]) < 0.05
+
+
+def test_trembling_costs(tmp_path):
+    """reward.fac_jitter: the reward without it minus fac * (second difference of the servo targets)^2, summed over the joints."""
+    cfg = _cfg("bittle_turn_64_calm")
+    fac = cfg["reward"]["fac_jitter"]
+    acts = np.random.default_rng(0).uniform(-1, 1, (12, 12)).astype(np.float32)
+
+    def run(f):
+        env = _env(tmp_path, {**cfg, "reward": {**cfg["reward"], "fac_jitter": f}}, cmd_schedule=[(0.0, 0.1, 0.0)], ground=Terrain.make())
+        s, out, step = env.reset(jax.random.PRNGKey(0)), [], jax.jit(env.step)
+        for a in acts:
+            s = step(s, jp.asarray(a))
+            out.append((float(s.reward), np.asarray(s.info["prev_targets"]), "target_change" in s.info))
+        return out
+    on, off = run(fac), run(0.0)
+    q = np.array([o[1] for o in on])
+    np.testing.assert_array_equal(q, [o[1] for o in off])
+    assert on[0][2] and not off[0][2]
+    want = fac * np.sum((q[2:] - 2 * q[1:-1] + q[:-2]) ** 2, axis=1) * 0.02
+    np.testing.assert_allclose([a[0] - b[0] for a, b in zip(off[2:], on[2:])], want, atol=2e-4)
+    assert want.min() > 5e-3

@@ -325,6 +325,7 @@ class BittleEnv(Env):
         self._paw_range, self._paw_rate_s = float(ik_paw_range_cm), float(ik_paw_rate_s)
         self._swing_h = tuple(float(v) for v in ik_swing_h_cm)
         self._fac_paw_smooth, self._fac_height = _cfg["fac_paw_smooth"], _cfg["fac_body_height"]
+        self._fac_jitter = float(_cfg["fac_jitter"])
         self._ik_level = bool(ik_level) and self._paw_mode
         self._per_step = (PERIOD / self._dt) ** 2     # squared changes per step mean the same at every control rate
         if not 0.05 <= self._ik_s_min <= ik_gait_gen.S_FF:
@@ -614,6 +615,7 @@ class BittleEnv(Env):
             "air_time": jp.zeros(4),
             "prev_paw_pos": sim_state.site_xpos[self._paw_site_ids],
             "prev_targets": init_joint_angles,      # commanded joint targets of the last step [rad]
+            **({"target_change": jp.zeros(self._n_joints)} if self._fac_jitter > 0.0 else {}),
             "swing_ema": jp.full(4, 0.25),          # per-foot EMA of 'in the air' (critic)
             "t_since": jp.zeros(4),                 # time since each foot's last landing [s] (critic)
             "joint_mean_ema": jp.zeros(8),          # sliding mean / variance of the joint targets (critic)
@@ -854,6 +856,12 @@ class BittleEnv(Env):
 
         prev_targets = jp.where(first_step, joint_angs, state.info["prev_targets"])
         penalty_slew = slew_penalty(joint_angs, prev_targets, self.dt, self._slew_limit, self._fac_slew)
+        penalty_jitter, jitter_info = 0.0, {}
+        if self._fac_jitter > 0.0:         # back and forth of the servo targets (second difference); a steady movement is free
+            change = joint_angs - prev_targets
+            last = jp.where(first_step, 0.0, state.info["target_change"])
+            penalty_jitter = self._fac_jitter * jp.sum(jp.square(change - last))
+            jitter_info["target_change"] = change
 
         if self._curv_on:
             quat_rel = _quat_multiply(yaw_quat(-psi_next), body_quat)
@@ -869,6 +877,7 @@ class BittleEnv(Env):
                       + reward_yaw_track
                       - penalty_ik_smooth
                       - penalty_slew
+                      - penalty_jitter
                       - penalty_heading
                       - penalty_height
                       - penalty_orientation)
@@ -913,6 +922,7 @@ class BittleEnv(Env):
             "joint_var_ema": joint_var_ema,
             **model_info,
             **ik_info,
+            **jitter_info,
         })
         new_info.update(cmd_info)
         new_info.update(ground_info)

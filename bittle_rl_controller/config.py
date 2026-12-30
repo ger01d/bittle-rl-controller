@@ -34,6 +34,8 @@ DEFAULTS = {
         "fac_orient_roll": 25.0,       # body roll (up-vector y component squared)
         "fac_slew": 0.016,             # commanded joint speed above slew_limit_deg_s, squared
         "slew_limit_deg_s": 900.0,
+        "fac_jitter": 0.0,             # back and forth of the servo targets: squared second difference per control step [1/rad^2],
+                                       # summed over the joints. 0 = off
         "fac_ik_smooth": 5.0,          # squared step change of the applied gait parameters
         "fac_body_height": 0.0,        # "paws": mean of the four paw heights squared [1/cm^2]: walking lower (or higher)
                                        # than normal costs, a single short leg hardly does. Without it the policy ducks
