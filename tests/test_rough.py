@@ -354,3 +354,28 @@ def test_more_and_higher_stairs():
         np.testing.assert_allclose(rest, [1 / 6, 1 / 3, 1 / 3, 1 / 6], atol=0.02)
     with pytest.raises(ValueError, match="stair_share"):
         Terrain(dict(cfg, walls=False, stair_share=0.3))
+
+
+def test_critic_sees_the_step_in_front_of_the_paws(tmp_path):
+    cfg = _cfg("bittle_stairs_128")
+    ahead = [-3.0, 1.5, 3.0, 5.0, 8.0]
+    # the front paws stand a little before the first step of 3 cm, the rear paws far behind them
+    at = dict(cmd_schedule=[(0.0, 0.1, 0.0)])
+    old = _env(tmp_path, cfg, ground=_stairs(), **at)
+    cfg["terrain"]["critic_ahead_cm"] = ahead
+    probe = _env(tmp_path, cfg, ground=Terrain.make(), **at)
+    front = float(np.asarray(probe.reset(jax.random.PRNGKey(0)).pipeline_state.site_xpos)[:2, 0].max())
+    env = _env(tmp_path, cfg, ground=_stairs(patch_at=(TREAD - 0.04 - front, 0.0)), **at)
+    assert env.observation_size == {"state": 40, "privileged_state": old.observation_size["privileged_state"] + 20}
+    s = env.reset(jax.random.PRNGKey(0))
+    assert s.obs["privileged_state"].shape == (env.observation_size["privileged_state"],)
+    np.testing.assert_allclose(np.asarray(s.obs["privileged_state"])[:40], np.asarray(s.obs["state"]), atol=1e-6)
+    seen = np.asarray(s.obs["privileged_state"])[-20:].reshape(4, 5)
+    paws = np.asarray(s.pipeline_state.site_xpos)[:4, 0] + TREAD - 0.04 - front      # along the stairs
+    points = np.concatenate([paws[:, None], paws[:, None] + 0.01 * np.array(ahead)], axis=1) / TREAD
+    level = np.floor(points) % 8
+    level = np.minimum(level, 8 - level)                                             # 4 steps up, 4 down
+    clear = np.abs(points - np.round(points)) * TREAD > 0.008                        # not on an edge itself
+    clear, expected = clear[:, 1:] & clear[:, :1], np.clip(level[:, 1:] - level[:, :1], -1, 1)
+    assert clear.sum() >= 8 and (expected[:2][clear[:2]] == 1).sum() >= 2 and (expected[clear] == 0).any()
+    np.testing.assert_allclose(seen[clear], expected[clear], atol=0.02)

@@ -163,6 +163,9 @@ DEFAULTS = {
         "shares": [0.25, 0.25, 0.25, 0.25],   # flat, slope, rough, slope + rough
         "p_between_plates": 0.5,       # paving: share of starts along a row with the joint under the middle of the body,
                                        # so that the left and right paws walk on plates of different height
+        # The critic also gets the ground's height at these distances in front of (< 0: behind) every paw [cm], so that it
+        # sees a step coming. The policy never gets it: Bittle has no sensor for it. [] = off
+        "critic_ahead_cm": [],
         "grip": [],                    # [min, max] friction of paws and ground, new for every episode; [] = the model's.
                                        # Slopes stay below 0.6 * grip (tangent), where Bittle can still stand
     },

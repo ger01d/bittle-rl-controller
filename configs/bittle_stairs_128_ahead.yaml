@@ -1,0 +1,6 @@
+# bittle_stairs_128, and the critic sees the ground 3 cm behind and 1.5, 3, 5, 8 cm in front of every paw. Without it the
+# critic notices a step only when Bittle bumps into it. The policy (the network on the robot) is the same as before.
+extends: bittle_stairs_128.yaml
+description: "bittle_stairs_128_ahead: like bittle_stairs_128, the critic sees the ground in front of the paws"
+terrain:
+  critic_ahead_cm: [-3, 1.5, 3, 5, 8]

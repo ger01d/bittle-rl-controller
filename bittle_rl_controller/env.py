@@ -352,6 +352,7 @@ class BittleEnv(Env):
         if walls[0] >= 0:
             planes += walls
         self._ground = ground
+        self._ahead = 0.01 * np.asarray((terrain or {}).get("critic_ahead_cm") or (), np.float32) if self._terrain is not None else np.zeros(0)
         if self._terrain is not None:
             self._plane_ids = jp.array(planes)
             self._geom_pos, self._geom_quat = jp.asarray(m.geom_pos, jp.float32), jp.asarray(m.geom_quat, jp.float32)
@@ -365,10 +366,11 @@ class BittleEnv(Env):
     def observation_size(self) -> Dict[str, int]:
         n_corr = 8 if self._paw_mode else self._ik_npar
         n_pol = 22 + n_corr + 2 + 4 + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41 (+ lean)
-        # 82 (+ 2: centre of gravity, + 7: paw heights over the ground, slope, roughness, + 1: grip, + 1: servo strength)
+        # 82 (+ 2: centre of gravity, + 7: paw heights over the ground, slope, roughness, + 1: grip, + 1: servo strength,
+        # + 4 per point of terrain.critic_ahead_cm)
         grip = int(self._terrain is not None and bool(self._terrain.grip))
         return {"state": n_pol, "privileged_state": n_pol + 43 + 2 * int(self._cog_on) + 7 * int(self._terrain is not None)
-                + grip + int(self._strength_rand > 0.0)}
+                + 4 * len(self._ahead) + grip + int(self._strength_rand > 0.0)}
 
     @property
     def action_size(self) -> int:
@@ -982,10 +984,21 @@ class BittleEnv(Env):
               if self._cog_on else []),                               # 2 (critic knows the centre of gravity)
             *([jp.clip(paw_z / 0.02, -1.0, 1.0), self._terrain.normal(ground, sim_state.xpos[self._body_id, :2])[:2] * 5.0,
                ground["rough"][None]] if ground is not None else []),  # 7 (critic knows the ground)
+            *([self._ground_ahead(sim_state, ground)] if ground is not None and len(self._ahead) else []),   # 4 per point
             *([ground["grip"][None]] if ground is not None and self._terrain.grip else []),   # 1
             *([(real["strength"][None] - 1.0) / self._strength_rand] if self._strength_rand > 0.0 else []),   # 1
         ])
         return {"state": policy_obs, "privileged_state": privileged_obs}
+
+    def _ground_ahead(self, sim_state, ground):
+        """How much higher the ground is at the points terrain.critic_ahead_cm in front of (< 0: behind) each paw than
+        under the paw itself, along the body's heading, / 3 cm (4 paws x points)."""
+        x = _quat_rotate(sim_state.xquat[self._body_id], jp.array([1.0, 0.0, 0.0]))[:2]
+        x = x / jp.maximum(jp.linalg.norm(x), 1e-6)
+        paws = sim_state.site_xpos[self._paw_site_ids][:, :2]
+        points = paws[:, None] + jp.asarray(self._ahead, jp.float32)[None, :, None] * x
+        height = jax.vmap(lambda p: self._terrain.paw(ground, p))
+        return jp.clip((height(points.reshape(-1, 2)).reshape(4, -1) - height(paws)[:, None]) / 0.03, -1.0, 1.0).ravel()
 
     def paw_z(self, sim_state, info):
         """Height of the paw centres above the ground (4) [m]."""
