@@ -115,6 +115,7 @@ class Terrain:
         self.patches, self.mean = jp.asarray(patches), jp.asarray(mean)
         if self.walls:
             self.solid = jp.asarray(solid[0])
+        self.bump_max_cm, self.stair_max_cm = float(cfg["bump_max_cm"]), float(cfg.get("stair_max_cm", 0.0))
         self.stair_share = float(cfg.get("stair_share", 0.0))
         if not 0.0 <= self.stair_share <= 1.0 or (self.stair_share > 0.0 and not self.walls):
             raise ValueError("terrain.stair_share: 0 .. 1, and only with terrain.walls")
@@ -165,6 +166,11 @@ class Terrain:
         return self.make(jp.where((group == 1) | (group == 3), slope, 0.0), jp.where(group >= 2, 1.0, 0.0), kind * LEVELS + rough,
                          jax.random.uniform(k[3], (), minval=-jp.pi, maxval=jp.pi), jax.random.uniform(k[4], (2,)) * TILE,
                          at, turn, grip)
+
+    def height_cm(self, patch):
+        """Height of the bumps, plates, cables or of one step of a rough patch [cm]."""
+        top = jp.where(patch // LEVELS == STAIRS, self.stair_max_cm or self.bump_max_cm, self.bump_max_cm)
+        return top * (patch % LEVELS + 1) / LEVELS
 
     @staticmethod
     def has_edges(patch):

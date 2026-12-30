@@ -180,7 +180,7 @@ class BittleEnv(Env):
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
                  cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0), cmd_lift_vx_range=(),
-                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, cmd_p_lift_edges: float = 0.0,
+                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, cmd_p_lift_edges: float = 0.0, cmd_lift_from_cm: float = 0.0,
                  cmd_yaw_max: float = 0.0, cmd_yaw_max_per_v: float = 3.5, cmd_yaw_lift_factor: float = 0.45,
                  cmd_p_spin: float = 0.0, cmd_spin_min: float = 0.2, fac_yaw_track_rel: float = 0.0, servo_error_deg: float = 0.0,
                  cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params", ik_rhythm: bool = False,
@@ -265,6 +265,7 @@ class BittleEnv(Env):
             raise ValueError("command.lift_slow_power must be >= 1")
         # a virtual driver holds R2 on ground with edges (random commands only)
         self._p_lift_edges = float(cmd_p_lift_edges) if self._sched_t is None else 0.0
+        self._lift_from_cm = float(cmd_lift_from_cm)
         if float(cmd_p_lift_edges) > 0.0 and not (self._lift_on and terrain and terrain.get("enabled")):
             raise ValueError("command.p_lift_edges needs command.lift_max_cm > 0 and terrain.enabled")
         if xml_path is None:
@@ -503,9 +504,11 @@ class BittleEnv(Env):
 
     # ------------------------------------------------------------------ higher steps
     def _on_edges(self, info, first):
-        """Paving, cables or stairs under this episode? (Not known in its first step: the ground comes after the command.)"""
+        """Ground of this episode where the driver pulls R2: paving, cables, stairs, or everything rough from
+        command.lift_from_cm on. (Not known in the first step: the ground comes after the command.)"""
         g = info["ground"]
-        return (g["rough"] > 0.0) & self._terrain.has_edges(g["patch"]) & ~first
+        high = self._terrain.height_cm(g["patch"]) >= self._lift_from_cm if self._lift_from_cm > 0.0 else self._terrain.has_edges(g["patch"])
+        return (g["rough"] > 0.0) & high & ~first
 
     def _sample_lift(self, key):
         k_u, k_d = jax.random.split(key)
@@ -1090,6 +1093,7 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
               cmd_lift_vx_range=tuple(c.get("lift_vx_range") or ()), cmd_lift_backward=c.get("lift_backward", True),
               cmd_lift_slow_power=c.get("lift_slow_power", 1.0), cmd_p_lift_edges=c.get("p_lift_edges", 0.0),
+              cmd_lift_from_cm=c.get("lift_from_cm", 0.0),
               cmd_yaw_max=c.get("yaw_max", 0.0), cmd_yaw_max_per_v=c.get("yaw_max_per_v", 3.5),
               cmd_yaw_lift_factor=c.get("yaw_lift_factor", 0.45), cmd_p_spin=c.get("p_spin", 0.0),
               cmd_spin_min=c.get("spin_min", 0.2), fac_yaw_track_rel=c.get("yaw_track_rel", 0.0),

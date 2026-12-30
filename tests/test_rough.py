@@ -487,3 +487,36 @@ def test_rhythm_and_step_length(tmp_path):
     assert np.abs(np.asarray(ik_gait_gen.rhythm_and_step(ik_gait_gen.feedforward_params(0.2, 0.0), jp.ones(2)))[:4]).max() <= 4.0
     maps = symmetry.env_maps(new)
     assert sorted(maps[0]) == list(range(42)) and sorted(maps[2]) == list(range(14)) and maps[1][41] == -1 and (maps[1][36:41] == 1).all()
+
+
+def test_r2_from_a_height_on(tmp_path):
+    """command.lift_from_cm: R2 fully pulled on ground at least this high, bumps too; mostly not on easy ground. Low paws without R2,
+    the same high steps with it."""
+    cfg = _cfg("bittle_two_gaits_64")
+    c = cfg["command"]
+    assert (c["lift_from_cm"], c["p_lift_edges"], cfg["model"]["ik_swing_h_cm"], cfg["network"]["policy_layers"]) == (0.7, 0.9, [1.0, 1.3], [64])
+    keys = jax.random.split(jax.random.PRNGKey(1), 128)
+    share = {}
+    for name, patch in (("bumps 0.4", 0), ("bumps 0.8", 1), ("stairs 0.6", 4 * LEVELS), ("stairs 1.2", 4 * LEVELS + 1), ("paving 0.4", LEVELS),
+                        ("cables 2.0", 2 * LEVELS + 4), ("flat", None)):
+        env = _env(tmp_path, cfg, ground=Terrain.make() if patch is None else Terrain.make(rough=1.0, patch=patch))
+        if patch is not None:
+            assert float(env._terrain.height_cm(jp.asarray(patch))) == pytest.approx(float(name.split()[1]), abs=1e-5)
+        s = jax.vmap(env.reset)(keys)
+        info = {k: v for k, v in s.info.items() if k.startswith(("lift", "drop")) or k == "ground"}
+
+        def one(info, n):
+            def step(i):
+                _, drop, d = env._drop_command_step(i, n == 0, n + 1)
+                _, lift, up = env._lift_command_step(i, n == 0, n + 1, drop, jp.array([0.1, 0.0]))
+                return {**i, **d, **up}, lift
+            return jax.vmap(step)(info)
+        lift = np.asarray(jax.lax.scan(one, info, jp.arange(600))[1])[40:]
+        share[name] = float((lift > c["lift_max_cm"] - 1e-3).mean())
+    for name, x in share.items():
+        assert (0.8 < x < 0.95) if name in ("bumps 0.8", "stairs 1.2", "cables 2.0") else x < 0.15, share
+    p = ik_gait_gen.feedforward_params(0.05, 0.0)
+    low, high = (np.asarray(ik_gait_gen.paw_mode_heights(p, (1.0, 1.3), jp.asarray(v), 1.75)) for v in (0.0, 1.75))
+    old = np.asarray(ik_gait_gen.paw_mode_heights(p, (1.5, 2.0), jp.asarray(1.75), 1.75))
+    np.testing.assert_allclose(low, [1.0, 1.0, 1.3, 1.3], atol=1e-5)
+    np.testing.assert_allclose(high, old, atol=0.1)

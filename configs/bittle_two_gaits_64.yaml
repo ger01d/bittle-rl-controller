@@ -1,0 +1,11 @@
+# R2 as a gait switch: high steps on rough ground from 0.7 cm on, low and calm ones without R2 on easy ground. The network
+# corrects every paw in space and time, the rhythm comes from the command. Like bittle_turn_64_calm else.
+extends: bittle_turn_64_calm.yaml
+description: "bittle_two_gaits_64: R2 on rough ground, low paws without it, turning, no trembling, one hidden layer of 64"
+command:
+  p_lift_edges: 0.9
+  lift_from_cm: 0.7
+  p_lift_zero: 0.85
+  p_lift_full: 0.08
+model:
+  ik_swing_h_cm: [1.0, 1.3]

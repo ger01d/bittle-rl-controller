@@ -85,6 +85,8 @@ DEFAULTS = {
         "p_lift_edges": 0.0,           # > 0: a virtual driver. On paving, cables and stairs (terrain) R2 is fully pulled
                                        # with this probability, else not at all, decided anew every lift_resample_s;
                                        # and the body is not lowered while it is pulled. 0 = R2 ignores the ground
+        "lift_from_cm": 0.0,           # > 0: p_lift_edges holds for all rough ground, bumps too, that is at least this high [cm];
+                                       # 0: for paving, cables and stairs of any height
     },
     "model": {
         # Robot model = model/bittle.xml (values measured on Bittle, 2026-12-21; see the comment there). Servo: top
