@@ -1,0 +1,8 @@
+# With a virtual driver: R2 is fully pulled in 85 % of the time on paving, cables and stairs, as on the real Bittle, instead
+# of at random. Steps up to 2.5 cm, a little above the 2 cm Bittle can climb. One hidden layer of 64.
+extends: bittle_stairs_64_ahead.yaml
+description: "bittle_stairs_64_driver: R2 pulled at edges, steps up to 2.5 cm, one hidden layer of 64"
+command:
+  p_lift_edges: 0.85
+terrain:
+  stair_max_cm: 2.5

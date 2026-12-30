@@ -166,6 +166,11 @@ class Terrain:
                          at, turn, grip)
 
     @staticmethod
+    def has_edges(patch):
+        """Paving, cables and stairs: ground where a driver pulls R2 (not the rounded bumps)."""
+        return patch // LEVELS != ROUGH.index("bumps")
+
+    @staticmethod
     def make(slope=0.0, rough=0.0, patch=0, yaw=0.0, hill_at=(0.0, 0.0), patch_at=(0.0, 0.0), patch_yaw=None, grip=0.0):
         """slope = tan(angle) of the hills, rough 0 / 1, patch = kind * LEVELS + level, yaw / patch_yaw = direction of the
         hills / of the rough patch seen from the start (patch_yaw None: the same), hill_at / patch_at = where on the hill

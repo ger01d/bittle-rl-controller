@@ -179,7 +179,7 @@ class BittleEnv(Env):
                  cmd_drop_max_cm: float = 0.0, cmd_p_drop_zero: float = 0.35, cmd_p_drop_full: float = 0.2,
                  cmd_drop_resample_s=(1.0, 4.0), cmd_lift_max_cm: float = 0.0, cmd_p_lift_zero: float = 0.45,
                  cmd_p_lift_full: float = 0.2, cmd_lift_resample_s=(1.0, 4.0), cmd_lift_vx_range=(),
-                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, servo_error_deg: float = 0.0,
+                 cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, cmd_p_lift_edges: float = 0.0, servo_error_deg: float = 0.0,
                  cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params",
                  ik_paw_range_cm: float = 2.0, ik_paw_rate_s: float = 0.15,
                  ik_swing_h_cm=(1.5, 2.0), ik_level: bool = False,
@@ -255,6 +255,10 @@ class BittleEnv(Env):
         self._lift_slow_power = float(cmd_lift_slow_power) if self._sched_t is None else 1.0   # random commands only
         if self._lift_slow_power < 1.0:
             raise ValueError("command.lift_slow_power must be >= 1")
+        # a virtual driver holds R2 on ground with edges (random commands only)
+        self._p_lift_edges = float(cmd_p_lift_edges) if self._sched_t is None else 0.0
+        if float(cmd_p_lift_edges) > 0.0 and not (self._lift_on and terrain and terrain.get("enabled")):
+            raise ValueError("command.p_lift_edges needs command.lift_max_cm > 0 and terrain.enabled")
         if xml_path is None:
             xml_path = MODEL_XML
         self.sys = mjcf.load(xml_path)
@@ -471,10 +475,18 @@ class BittleEnv(Env):
         expired = timer <= 0.0
         target = jp.where(expired, self._sample_drop(k_d), target)
         timer = jp.where(expired, self._sample_drop_timer(k_t1), timer)
-        nxt = ik_gait_gen.drop_step(cur, target, self._drop_max, self.dt)
+        applied = target
+        if self._p_lift_edges > 0.0:       # nobody ducks while pulling R2 at an edge
+            applied = jp.where(self._on_edges(info, first) & info["lift_pull"], 0.0, target)
+        nxt = ik_gait_gen.drop_step(cur, applied, self._drop_max, self.dt)
         return cur, nxt, {"drop": nxt, "drop_target": target, "drop_timer": timer, "drop_rng": rng}
 
     # ------------------------------------------------------------------ higher steps
+    def _on_edges(self, info, first):
+        """Paving, cables or stairs under this episode? (Not known in its first step: the ground comes after the command.)"""
+        g = info["ground"]
+        return (g["rough"] > 0.0) & self._terrain.has_edges(g["patch"]) & ~first
+
     def _sample_lift(self, key):
         k_u, k_d = jax.random.split(key)
         u = jax.random.uniform(k_u, ())
@@ -493,8 +505,11 @@ class BittleEnv(Env):
         lift = jp.where(drop > 0.0, 0.0, target)
         if self._lift_back_off:
             lift = jp.where(cmd[0] < 0.0, 0.0, lift)
-        return {"lift": lift, "lift_first": lift, "lift_target": target, "lift_target_first": target,
-                "lift_timer": self._sample_lift_timer(k_t), "lift_rng": k_r}
+        out = {"lift": lift, "lift_first": lift, "lift_target": target, "lift_target_first": target,
+               "lift_timer": self._sample_lift_timer(k_t), "lift_rng": k_r}
+        if self._p_lift_edges > 0.0:
+            out["lift_pull"] = jp.array(True)
+        return out
 
     def _lift_command_step(self, info, first, step_counter, drop_next, cmd_next):
         """(lift of this step = in the current obs, lift of the next obs, info updates)."""
@@ -510,9 +525,14 @@ class BittleEnv(Env):
         expired = timer <= 0.0
         target = jp.where(expired, self._sample_lift(k_d), target)
         timer = jp.where(expired, self._sample_lift_timer(k_t1), timer)
-        applied = jp.where(cmd_next[0] < 0.0, 0.0, target) if self._lift_back_off else target   # trigger held
+        held, driver = target, {}
+        if self._p_lift_edges > 0.0:       # the driver sees edges: R2 fully pulled or not at all, decided anew with the timer
+            pull = jax.random.uniform(jax.random.fold_in(k_d, 1), ()) < self._p_lift_edges
+            pull = jp.where(first | expired, pull, info["lift_pull"])
+            held, driver = jp.where(self._on_edges(info, first), jp.where(pull, self._lift_max, 0.0), target), {"lift_pull": pull}
+        applied = jp.where(cmd_next[0] < 0.0, 0.0, held) if self._lift_back_off else held   # trigger held
         nxt = ik_gait_gen.lift_step(cur, applied, self._lift_max, drop_next, self.dt)
-        return cur, nxt, {"lift": nxt, "lift_target": target, "lift_timer": timer, "lift_rng": rng}
+        return cur, nxt, {"lift": nxt, "lift_target": target, "lift_timer": timer, "lift_rng": rng, **driver}
 
     def _lift_cmd(self, cmd, lift):
         """The command as the policy gets it: with command.lift_vx_range the lift narrows the forward
@@ -1033,7 +1053,7 @@ def make_env(cfg, xml_path=None, **overrides):
               cmd_lift_max_cm=c.get("lift_max_cm", 0.0), cmd_p_lift_zero=c.get("p_lift_zero", 0.45),
               cmd_p_lift_full=c.get("p_lift_full", 0.2), cmd_lift_resample_s=c.get("lift_resample_s", (1.0, 4.0)),
               cmd_lift_vx_range=tuple(c.get("lift_vx_range") or ()), cmd_lift_backward=c.get("lift_backward", True),
-              cmd_lift_slow_power=c.get("lift_slow_power", 1.0),
+              cmd_lift_slow_power=c.get("lift_slow_power", 1.0), cmd_p_lift_edges=c.get("p_lift_edges", 0.0),
               servo_error_deg=mdl.get("servo_error_deg", 0.0), cog_rand_mm=mdl.get("cog_rand_mm", (0.0, 0.0)),
               control_hz=mdl.get("control_hz", 50), act_delay_ms=mdl.get("act_delay_ms"), ik_mode=mdl.get("ik_mode", "params"),
               ik_paw_range_cm=mdl.get("ik_paw_range_cm", 2.0), ik_paw_rate_s=mdl.get("ik_paw_rate_s", 0.15),

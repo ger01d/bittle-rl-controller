@@ -379,3 +379,33 @@ def test_critic_sees_the_step_in_front_of_the_paws(tmp_path):
     clear, expected = clear[:, 1:] & clear[:, :1], np.clip(level[:, 1:] - level[:, :1], -1, 1)
     assert clear.sum() >= 8 and (expected[:2][clear[:2]] == 1).sum() >= 2 and (expected[clear] == 0).any()
     np.testing.assert_allclose(seen[clear], expected[clear], atol=0.02)
+
+
+def test_driver_pulls_r2_on_edges(tmp_path):
+    """command.p_lift_edges: R2 fully pulled on stairs in this share of the time and never while ducked; bumps and flat
+    ground as before; off by default."""
+    cfg = _cfg("bittle_stairs_64_driver")
+    p, top = cfg["command"]["p_lift_edges"], cfg["command"]["lift_max_cm"]
+    assert (p, cfg["network"]["policy_layers"], cfg["terrain"]["stair_max_cm"]) == (0.85, [64], 2.5)
+    keys = jax.random.split(jax.random.PRNGKey(1), 256)
+
+    def commands(ground):
+        env = _env(tmp_path, cfg, ground=ground)
+        s = jax.vmap(env.reset)(keys)
+        info = {k: v for k, v in s.info.items() if k.startswith(("lift", "drop")) or k == "ground"}
+
+        def one(info, n):
+            def step(i):
+                _, drop, d = env._drop_command_step(i, n == 0, n + 1)
+                _, lift, l = env._lift_command_step(i, n == 0, n + 1, drop, jp.array([0.1, 0.0]))
+                return {**i, **d, **l}, (lift, drop)
+            return jax.vmap(step)(info)
+        return [np.asarray(v)[40:] for v in jax.lax.scan(one, info, jp.arange(800))[1]]
+    for ground, edges in ((_stairs(), True), (Terrain.make(rough=1.0, patch=LEVELS + 2), True), (Terrain.make(rough=1.0, patch=3), False),
+                          (Terrain.make(), False)):
+        lift, drop = commands(ground)
+        full = (lift > top - 1e-3).mean()
+        assert (0.70 < full < 0.87) if edges else full < 0.2
+        assert (lift[drop > 0] < top - 1e-3).all()
+    with pytest.raises(ValueError, match="p_lift_edges"):
+        _env(tmp_path, dict(cfg, terrain=dict(cfg["terrain"], enabled=False, walls=False, stair_share=0.0)))

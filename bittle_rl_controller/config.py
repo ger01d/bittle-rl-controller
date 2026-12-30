@@ -72,6 +72,9 @@ DEFAULTS = {
         "lift_backward": True,         # False: no higher steps while walking backward (firmware: R2 off there)
         "lift_slow_power": 1.0,        # > 1: with higher steps, random forward speeds lean to the slow end of the
                                        # narrowed range (u -> u ** (1 + (p - 1) * lift fraction)); training only
+        "p_lift_edges": 0.0,           # > 0: a virtual driver. On paving, cables and stairs (terrain) R2 is fully pulled
+                                       # with this probability, else not at all, decided anew every lift_resample_s;
+                                       # and the body is not lowered while it is pulled. 0 = R2 ignores the ground
     },
     "model": {
         # Robot model = model/bittle.xml (values measured on Bittle, 2026-12-21; see the comment there). Servo: top
