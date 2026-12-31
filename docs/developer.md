@@ -214,6 +214,35 @@ POLICY=bittle_turn_64 firmware/flash_dualshock.sh PORT                 # once ov
 | ... servos after 20 / 30 / 40 ms | 5 / 5 / 3 of 6 | 6 / 6 / 4 of 6 |
 | ... tilt wrong by up to 1.5°, noisy sensor | 4 of 6 | 6 of 6 |
 
+### Calm on easy ground, R2 for rough ground: `bittle_calm_64`
+
+`pretrained/bittle_calm_64` (`configs/bittle_calm_64.yaml`, seed 2) is the successor of `bittle_turn_64`: the same inputs, outputs, size
+and stick, and a calmer walk. **Not yet tested on a robot.**
+
+```bash
+POLICY=bittle_calm_64 firmware/flash_dualshock.sh PORT                 # once over USB
+```
+
+* **R2 is the gait switch.** Without it the paws lift only 1 / 1.3 cm (front / rear): for ground up to about 0.7 cm. For everything
+  higher (bumps, paving, cables, steps) pull R2.
+* **Basic gait without R2:** the hind legs follow 0.34 instead of 0.25 of a cycle later (`model.ik_lag`). That gives 1.3 times the way
+  per cycle (`ik_lag_gain`), so the rhythm is slower, and the body rocks far less.
+* **One smoothness penalty** (`reward.fac_jitter`, back and forth of the servo targets) instead of four. At 3 the servo targets tremble by
+  +-1.0°, as those of `bittle_step`.
+* **The basic gait belongs to the firmware, not to `policy.bin`.** Upload only policies trained with the same `ik_lag`, `ik_lag_gain` and
+  `ik_swing_h_cm`; `bittle_rough`, `bittle_stairs_64` and `bittle_turn_64` have the same size and are accepted, but would walk on the wrong gait.
+
+| Simulation, 6 m track, R2 on bumps, cables, paving and steps | Finished | Fell |
+|---|---|---|
+| normal | 22 of 24 | 0 |
+| with the 75° limit | 11 of 12 | 0 |
+| ... servos after 20 / 30 ms instead of 8 | 4 / 6 of 6 | 0 |
+| ... tilt wrong by up to 1.5°, noisy sensor | 6 of 6 | 0 |
+| ... the same and servos after 14 ms | 5 of 6 | 0 |
+| on the spot 69°/s, flat / bumps / paving (7 s each) | 18 of 18 | 0 |
+
+Slow tight curves on paving without R2 are the weak spot: 3 of 6 fell (5 cm/s, 57°/s).
+
 ### Upload a policy without flashing
 
 Works with both firmwares, over Bluetooth or USB. Flash the firmware once over USB (it also sets up the flash area for

@@ -1,0 +1,231 @@
+{
+  "command": {
+    "curv_back": true,
+    "curv_max": 2.5,
+    "drop_max_cm": 1.4,
+    "drop_resample_s": [
+      1.0,
+      4.0
+    ],
+    "lift_backward": false,
+    "lift_from_cm": 0.7,
+    "lift_max_cm": 1.75,
+    "lift_resample_s": [
+      1.0,
+      4.0
+    ],
+    "lift_slow_power": 1.0,
+    "lift_vx_range": [
+      0.03,
+      0.08
+    ],
+    "obs_scale": 0.1,
+    "p_back": 0.3,
+    "p_drop_full": 0.2,
+    "p_drop_zero": 0.55,
+    "p_lift_edges": 0.9,
+    "p_lift_full": 0.08,
+    "p_lift_zero": 0.85,
+    "p_spin": 0.15,
+    "p_straight": 0.25,
+    "resample_s": [
+      2.0,
+      5.0
+    ],
+    "spin_min": 0.2,
+    "vx_back_range": [
+      -0.2,
+      -0.03
+    ],
+    "vx_range": [
+      0.03,
+      0.2
+    ],
+    "yaw_lift_factor": 0.45,
+    "yaw_max": 1.2,
+    "yaw_max_per_v": 3.5,
+    "yaw_obs_scale": 0.25,
+    "yaw_track_rel": 0.15
+  },
+  "description": "bittle_calm_64: R2 on rough ground, calm gait without it, turning, trembling +-1 degree, one hidden layer of 64",
+  "early_stop": {
+    "drop": 10.0,
+    "enabled": true,
+    "min_best": 3.0
+  },
+  "model": {
+    "act_delay_ms": 8.0,
+    "act_delay_steps": 2,
+    "armature": 5e-05,
+    "battery_mass_g": 58.0,
+    "battery_pos": [
+      0.0056,
+      -0.0056,
+      -0.015
+    ],
+    "body_mass_g": 101.0,
+    "cog_offset_mm": [
+      0.0,
+      0.0
+    ],
+    "cog_rand_mm": [
+      4.0,
+      2.0
+    ],
+    "contacts": "legs",
+    "control_hz": 50,
+    "damping": 0.01719,
+    "default_pose_deg": [
+      51.0,
+      -5.0,
+      51.0,
+      -5.0,
+      72.0,
+      3.0,
+      72.0,
+      3.0
+    ],
+    "floor_friction": 0.696,
+    "forcerange": 0.3,
+    "friction_cone": "pyramidal",
+    "frictionloss": 0.02,
+    "gyro_noise": 0.0,
+    "ik_average": false,
+    "ik_lag": 0.34,
+    "ik_lag_gain": 1.3,
+    "ik_lean": 0,
+    "ik_level": false,
+    "ik_mode": "paws",
+    "ik_param_rate_s": 0.3,
+    "ik_paw_range_cm": 2.0,
+    "ik_paw_rate_s": 0.15,
+    "ik_phase_shift": 0.1,
+    "ik_phase_shift_rate_s": 0.3,
+    "ik_rhythm": false,
+    "ik_swing_h_cm": [
+      1.0,
+      1.3
+    ],
+    "ik_swing_min": 0.2,
+    "impratio": 1.0,
+    "joint_range_deg": [
+      40.0,
+      20.0,
+      40.0,
+      20.0,
+      40.0,
+      50.0,
+      40.0,
+      50.0
+    ],
+    "joint_vel_obs": "firmware",
+    "knee_flex_damping": 0.001,
+    "knee_flex_stiffness": 0.0,
+    "kp": 0.661,
+    "leg_flex_damping": 0.003,
+    "leg_flex_stiffness": 0.0,
+    "leg_play_deg": 0.0,
+    "paw_friction": 0.696,
+    "servo_error_deg": 0.0,
+    "servo_strength_rand": 0.0,
+    "solver_ls_steps": 8,
+    "solver_steps": 4,
+    "tilt_bias_deg": 0.0,
+    "tilt_noise_deg": 0.0,
+    "timestep": 0.002
+  },
+  "network": {
+    "activation": "leaky_relu",
+    "policy_layers": [
+      64
+    ],
+    "state_dependent_std": false,
+    "value_layers": [
+      128,
+      64,
+      32
+    ]
+  },
+  "ppo": {
+    "action_repeat": 1,
+    "batch_size": 256,
+    "bootstrap_on_timeout": true,
+    "clipping_epsilon": 0.2,
+    "desired_kl": 0.01,
+    "discounting": 0.97,
+    "entropy_cost": 0.005,
+    "episode_length": 250,
+    "gae_lambda": 0.95,
+    "learning_rate": 0.0003,
+    "learning_rate_schedule": null,
+    "log_training_metrics": true,
+    "max_grad_norm": 1.0,
+    "normalize_observations": false,
+    "num_envs": 8192,
+    "num_eval_envs": 128,
+    "num_evals": 13,
+    "num_minibatches": 32,
+    "num_timesteps": 60000000,
+    "num_updates_per_batch": 4,
+    "seed": 2,
+    "training_metrics_steps": 1000000,
+    "unroll_length": 20
+  },
+  "reward": {
+    "fac_body_height": 2.0,
+    "fac_heading": 50.0,
+    "fac_ik_smooth": 0.0,
+    "fac_jitter": 3.0,
+    "fac_lateral": 10.0,
+    "fac_orient_roll": 25.0,
+    "fac_paw_smooth": 0.0,
+    "fac_slew": 0.0,
+    "fac_vel_tracking": 5.0,
+    "fac_yaw_track": 2.0,
+    "fall_cost": 20.0,
+    "fallen_up_threshold": 0.0,
+    "lift_height": 0.008,
+    "slew_limit_deg_s": 900.0,
+    "yaw_track_sigma": 0.08,
+    "yaw_track_tau_s": 0.25
+  },
+  "run_name": "bittle_calm_64",
+  "symmetry": {
+    "weight": 4.0
+  },
+  "terrain": {
+    "bump_max_cm": 2.0,
+    "critic_ahead_cm": [
+      -3,
+      1.5,
+      3,
+      5,
+      8
+    ],
+    "curriculum": true,
+    "enabled": true,
+    "grip": [],
+    "level_start": 0.3,
+    "level_step": 0.1,
+    "p_between_plates": 0.5,
+    "shares": [
+      0.15,
+      0.2,
+      0.35,
+      0.3
+    ],
+    "slope_max_deg": 20.0,
+    "stair_max_cm": 3.0,
+    "stair_share": 0.46,
+    "walls": true
+  },
+  "versions": {
+    "brax": "0.14.2",
+    "flax": "0.12.6",
+    "jax": "0.9.2",
+    "jaxlib": "0.9.2",
+    "mujoco": "3.8.1",
+    "mujoco_mjx": null,
+    "python": "3.12.16"
+  }
+}

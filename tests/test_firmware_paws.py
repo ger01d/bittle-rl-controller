@@ -1,5 +1,5 @@
 """Paw corrections in the firmware (policy_core.h with IK_PAWS, model.ik_mode "paws") against the env, with the pretrained
-bittle_rough, bittle_stairs_64 and bittle_turn_64 (also on the spot) policies on their own rough training ground: curves, backward, L2 and R2, also at the same time."""
+bittle_rough, bittle_stairs_64 and bittle_turn_64 and bittle_calm_64 (both also on the spot) policies on their own rough training ground: curves, backward, L2 and R2, also at the same time."""
 import os
 import re
 import shutil
@@ -11,14 +11,21 @@ import pytest
 from bittle_rl_controller import firmware_model as fm
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-LAYERS = {"bittle_rough": [40, 128, 64, 32, 128, 64, 32, 12], "bittle_stairs_64": [40, 64, 64, 12], "bittle_turn_64": [40, 64, 64, 12]}      # in, then out
+LAYERS = {"bittle_rough": [40, 128, 64, 32, 128, 64, 32, 12], "bittle_stairs_64": [40, 64, 64, 12], "bittle_turn_64": [40, 64, 64, 12],
+          "bittle_calm_64": [40, 64, 64, 12]}      # in, then out
 pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not installed")
 PROGRAM = (1.5, 0.10, 0.0, 0.20, 0.0, 0.15, 2.5, 0.10, -2.5, -0.10, 0.0, -0.05, 2.5, 0.05, 0.0, 0.08, 1.0, 0.10, 0.0)
 SPOT = (1.5, 0.10, 0.0, 0.0, 1.0, 0.0, -1.2, 0.10, -8.0, -0.10, 6.0, 0.0, 0.3, 0.05, 15.0, 0.0, 0.5, 0.10, 0.0)      # v = 0: yaw rate on the spot
 DROPS = (0.0, 0.0, 1.4, 0.0, 0.0, 0.7, 0.0, 0.0, 1.4)
 LIFTS = (1.75, 0.0, 1.75, 0.9, 1.75, 0.0, 1.75, 1.5, 0.0)       # starts lifted; segment 2: L2 pulled while R2 is held
 FLAGS = ["-DPOLICY_IK", "-DIK_PHASE_SHIFT_ON", "-DIK_GAIT_FAMILY", "-DIK_DROP_MAX_CM=1.4f", "-DIK_LIFT_MAX_CM=1.75f", "-DIK_PAWS",
-         "-DIK_PAW_RANGE_CM=2.0f", "-DIK_PAW_RATE_S=0.15f", "-DIK_SWING_H_FRONT=1.5f", "-DIK_SWING_H_REAR=2.0f"]
+         "-DIK_PAW_RANGE_CM=2.0f", "-DIK_PAW_RATE_S=0.15f"]
+GAIT = {"bittle_calm_64": ["-DIK_SWING_H_FRONT=1.0f", "-DIK_SWING_H_REAR=1.3f", "-DIK_LAG=0.34f", "-DIK_LAG_GAIN=1.3f"]}
+OLD_GAIT = ["-DIK_SWING_H_FRONT=1.5f", "-DIK_SWING_H_REAR=2.0f"]
+
+
+def flags(name):
+    return FLAGS + GAIT.get(name, OLD_GAIT)
 
 
 @pytest.fixture(scope="module", params=list(LAYERS))
@@ -27,7 +34,7 @@ def setup(tmp_path_factory, request):
     tmp = tmp_path_factory.mktemp("paws")
     pack, _ = export.build_pack(os.path.join(ROOT, "pretrained", request.param))
     exe, blob = str(tmp / "fw_harness"), str(tmp / "policy.bin")
-    subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", *FLAGS, "-o", exe, os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
+    subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", *flags(request.param), "-o", exe, os.path.join(ROOT, "tests", "fw_harness.cpp")], check=True)
     with open(blob, "wb") as f:
         f.write(export.pack_bin(pack))
     return tmp, pack, exe, blob
@@ -80,7 +87,7 @@ def test_header_matches_the_flags_and_the_other_policies_stay(setup, tmp_path):
     _, pack, _, _ = setup
     export.write_header(pack, str(tmp_path / "h.h"))
     text = (tmp_path / "h.h").read_text()
-    for flag in FLAGS[3:]:                                                # what the test compiled is what the sketch gets
+    for flag in flags(pack.name)[3:]:                                                # what the test compiled is what the sketch gets
         name, _, value = flag[2:].partition("=")
         assert re.search(rf"#define {name} {re.escape(value or '1')}\b", text), name
     for d in ("POLICY_OBS_SIZE 40", "POLICY_ACT_SIZE 12", "POLICY_CMD_VX_MAX_LIFT 0.080", "POLICY_LIFT_BACKWARD 0"):
@@ -121,7 +128,7 @@ def test_make_sketch_swaps_only_the_policy(tmp_path):
 
 
 @pytest.mark.parametrize("header", ["firmware/bittle_rl_dualshock/policy_weights.h", "pretrained/bittle_rough/export/policy_weights.h",
-                                    "pretrained/bittle_stairs_64/export/policy_weights.h", "pretrained/bittle_turn_64/export/policy_weights.h"])
+                                    "pretrained/bittle_stairs_64/export/policy_weights.h", "pretrained/bittle_turn_64/export/policy_weights.h", "pretrained/bittle_calm_64/export/policy_weights.h"])
 def test_the_sketches_accept_the_header(tmp_path, header):
     """The checks at the top of both sketches (format, sizes) with the shipped header and those for rough ground."""
     checks = []

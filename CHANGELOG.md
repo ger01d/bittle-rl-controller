@@ -27,6 +27,9 @@
   `bittle_step` keeps its sensor code. Checked in simulation and on an emulated ESP32, **not yet on a robot**.
 * **Tight curves and turning on the spot:** `command.yaw_max`, `p_spin`, policy `pretrained/bittle_turn_64` and the stick mapping for it
   (stick sideways = turn on the spot, up to 69°/s). Simulation only so far. Older policies are driven as before.
+* **New policy `pretrained/bittle_calm_64`:** R2 as a gait switch for rough ground (`command.lift_from_cm`), a calmer basic gait without it
+  (`model.ik_lag`), and one smoothness penalty instead of four (`reward.fac_jitter`). Checked in simulation and on an emulated ESP32,
+  **not yet on a robot**. Tried and left off by default: the rhythm as an output (`model.ik_rhythm`), averaged outputs (`model.ik_average`).
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
   15 more policy outputs (`configs/bittle_step_32_16.yaml`).
