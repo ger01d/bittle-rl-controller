@@ -1,0 +1,5 @@
+# bittle_calm_gait_64_average without any smoothness penalty: averaging the outputs already cancels the trembling.
+extends: bittle_calm_gait_64_average.yaml
+description: "bittle_calm_gait_64_window: like bittle_calm_gait_64_average, no smoothness penalty at all"
+reward:
+  fac_jitter: 0.0
