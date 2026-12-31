@@ -335,7 +335,7 @@ class BittleEnv(Env):
         self._paw_range, self._paw_rate_s = float(ik_paw_range_cm), float(ik_paw_rate_s)
         self._swing_h = tuple(float(v) for v in ik_swing_h_cm)
         self._fac_paw_smooth, self._fac_height = _cfg["fac_paw_smooth"], _cfg["fac_body_height"]
-        self._fac_jitter = float(_cfg["fac_jitter"])
+        self._fac_jitter, self._fac_wobble = float(_cfg["fac_jitter"]), float(_cfg["fac_wobble"])
         self._ik_level = bool(ik_level) and self._paw_mode
         self._per_step = (PERIOD / self._dt) ** 2     # squared changes per step mean the same at every control rate
         if not 0.05 <= self._ik_s_min <= ik_gait_gen.S_FF:
@@ -879,6 +879,10 @@ class BittleEnv(Env):
 
         prev_targets = jp.where(first_step, joint_angs, state.info["prev_targets"])
         penalty_slew = slew_penalty(joint_angs, prev_targets, self.dt, self._slew_limit, self._fac_slew)
+        penalty_wobble = 0.0
+        if self._fac_wobble > 0.0:         # rocking about the roll and pitch axes; free with full R2: climbing needs it
+            easy = 1.0 - lift_cur / self._lift_max if self._lift_on else 1.0
+            penalty_wobble = self._fac_wobble * easy * jp.sum(jp.square(sim_state.qd[3:5]))
         penalty_jitter, jitter_info = 0.0, {}
         if self._fac_jitter > 0.0:         # back and forth of the servo targets (second difference); a steady movement is free
             change = joint_angs - prev_targets
@@ -901,6 +905,7 @@ class BittleEnv(Env):
                       - penalty_ik_smooth
                       - penalty_slew
                       - penalty_jitter
+                      - penalty_wobble
                       - penalty_heading
                       - penalty_height
                       - penalty_orientation)

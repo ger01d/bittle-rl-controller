@@ -34,6 +34,7 @@ DEFAULTS = {
         "fac_orient_roll": 25.0,       # body roll (up-vector y component squared)
         "fac_slew": 0.016,             # commanded joint speed above slew_limit_deg_s, squared
         "slew_limit_deg_s": 900.0,
+        "fac_wobble": 0.0,             # rocking of the body: roll rate^2 + pitch rate^2 [1/(rad/s)^2], less with R2, none with full R2
         "fac_jitter": 0.0,             # back and forth of the servo targets: squared second difference per control step [1/rad^2],
                                        # summed over the joints. 0 = off
         "fac_ik_smooth": 5.0,          # squared step change of the applied gait parameters

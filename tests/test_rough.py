@@ -561,3 +561,22 @@ def test_outputs_averaged_with_the_last(tmp_path):
     np.testing.assert_allclose(walk(new, acts)[0], walk(old, mean)[0], atol=1e-5)
     flip = np.tile([1.0, -1.0], 5)[:, None] * np.full((10, 12), 0.6, np.float32)
     assert np.abs(walk(new, flip)[1][2:]).max() < 1e-6 and np.abs(walk(old, flip)[1][2:]).max() > 0.1
+
+
+def test_rocking_costs_without_r2(tmp_path):
+    """reward.fac_wobble: fac * (roll rate^2 + pitch rate^2), nothing with full R2."""
+    cfg = _cfg("bittle_calm_64_smooth")
+    fac = cfg["reward"]["fac_wobble"]
+    assert fac > 0 and cfg["reward"]["fac_jitter"] == 3.0
+
+    def run(f, lift):
+        env = _env(tmp_path, {**cfg, "reward": {**cfg["reward"], "fac_wobble": f}}, cmd_schedule=[(0.0, 0.08, 0.0, 0.0, lift)], ground=Terrain.make())
+        s, out, step = env.reset(jax.random.PRNGKey(0)), [], jax.jit(env.step)
+        for _ in range(12):
+            s = step(s, jp.zeros(12))
+            out.append((float(s.reward), float(np.sum(np.asarray(s.pipeline_state.qd[3:5]) ** 2))))
+        return np.array(out)
+    on, off = run(fac, 0.0), run(0.0, 0.0)
+    np.testing.assert_allclose(off[:, 0] - on[:, 0], fac * on[:, 1] * 0.02, atol=1e-5)
+    assert on[:, 1].max() > 0.01
+    np.testing.assert_allclose(run(fac, 1.75)[:, 0], run(0.0, 1.75)[:, 0], atol=1e-6)

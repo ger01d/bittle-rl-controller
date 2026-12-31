@@ -1,0 +1,5 @@
+# bittle_calm_64 with a small price for rocking of the body, only without R2: smoother on flat ground, climbing stays free.
+extends: bittle_calm_64.yaml
+description: "bittle_calm_64_smooth: like bittle_calm_64, rocking costs reward without R2"
+reward:
+  fac_wobble: 1.0
