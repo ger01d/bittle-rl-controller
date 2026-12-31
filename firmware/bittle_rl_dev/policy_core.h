@@ -403,6 +403,9 @@ struct IkState {
 #ifdef IK_PAWS
   float pawX[4], pawUp[4]; // applied paw corrections [cm]: forward, up (leg shorter), in the air and on the ground
 #endif
+#ifdef IK_AVERAGE
+  float output[PC_NOUT];   // the last network output, clean: ikStep moves the paws with the mean of it and the new one
+#endif
 };
 
 inline void ikFk(float q1, float q2, float &x, float &z) {
@@ -424,6 +427,9 @@ inline void ikReset(IkState &s, const PolicyCfg &p, float drop = 0.0f, float lif
   for (int k = 0; k < 4; k++) s.dphi[k] = 0.0f;
 #ifdef IK_PAWS
   for (int k = 0; k < 4; k++) s.pawX[k] = s.pawUp[k] = 0.0f;
+#endif
+#ifdef IK_AVERAGE
+  for (int i = 0; i < PC_NOUT; i++) s.output[i] = 0.0f;
 #endif
   for (int k = 0; k < 4; k++) {
     float x, z;
@@ -552,6 +558,11 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
                    float dphiMax = 0.0f, float dphiRateS = 0.3f) {
   const float dt = p.dt * p.nFrames;
   float target[IK_NPAR];
+#ifdef IK_AVERAGE                          // back and forth from step to step cancels out
+  float mean[PC_NOUT];
+  for (int i = 0; i < PC_NOUT; i++) { mean[i] = 0.5f * (a[i] + s.output[i]); s.output[i] = a[i]; }
+  a = mean;
+#endif
 #ifdef IK_PAWS
   (void)feedforward;                       // the gait comes from the command alone; without R2 with its own lag
   float calm = 1.0f - s.lift / IK_LIFT_MAX_CM;

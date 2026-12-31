@@ -540,3 +540,24 @@ def test_calm_basic_gait(tmp_path):
     v0, wobble0, p0 = walk(old, 0.2, 0.0)
     assert 0.18 < v1 < 0.215 and wobble1 < 0.5 * wobble0 and p1[8] == pytest.approx(0.34) and p1[6] == pytest.approx(1.3 * p0[6], rel=1e-3)
     np.testing.assert_allclose(walk({}, 0.06, 1.75)[2], walk(old, 0.06, 1.75)[2], atol=1e-5)
+
+
+def test_outputs_averaged_with_the_last(tmp_path):
+    """model.ik_average: the paws get the mean of this and the last output; back and forth cancels out completely."""
+    cfg = _cfg("bittle_calm_gait_64_average")
+    assert cfg["model"]["ik_average"] and (cfg["reward"]["fac_jitter"], cfg["reward"]["fac_paw_smooth"]) == (2.0, 0.0)
+    kw = dict(cmd_schedule=[(0.0, 0.1, 0.0)], ground=Terrain.make())
+    new = _env(tmp_path, cfg, **kw)
+    old = _env(tmp_path, {**cfg, "model": {**cfg["model"], "ik_average": False}}, **kw)
+    acts = np.random.default_rng(0).uniform(-1, 1, (10, 12)).astype(np.float32)
+    mean = 0.5 * (acts + np.concatenate([np.zeros((1, 12), np.float32), acts[:-1]]))
+
+    def walk(env, a):
+        s, out, step = env.reset(jax.random.PRNGKey(0)), [], jax.jit(env.step)
+        for x in a:
+            s = step(s, jp.asarray(x))
+            out.append((np.asarray(s.info["prev_targets"]), np.asarray(s.info["paw_up"])))
+        return [np.array(v) for v in zip(*out)]
+    np.testing.assert_allclose(walk(new, acts)[0], walk(old, mean)[0], atol=1e-5)
+    flip = np.tile([1.0, -1.0], 5)[:, None] * np.full((10, 12), 0.6, np.float32)
+    assert np.abs(walk(new, flip)[1][2:]).max() < 1e-6 and np.abs(walk(old, flip)[1][2:]).max() > 0.1

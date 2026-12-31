@@ -1,0 +1,6 @@
+# bittle_calm_gait_64_simple with every network output averaged with the one before: no trembling, as calm for the servos as
+# bittle_step.
+extends: bittle_calm_gait_64_simple.yaml
+description: "bittle_calm_gait_64_average: like bittle_calm_gait_64_simple, every output averaged with the last one"
+model:
+  ik_average: true
