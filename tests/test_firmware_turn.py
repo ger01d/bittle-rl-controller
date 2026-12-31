@@ -30,6 +30,9 @@ def test_basic_gait_matches(tmp_path):
               'printf("%.7g ", o[i]); printf("%.7g\\n", yawLimit(v, 1.2f, 3.5f, 0.5f, 0.45f)); }', grid)
     want = np.array([np.append(np.asarray(g.feedforward_params(v, w)), g.yaw_limit(v, *YAW[:2], 0.5, YAW[2])) for v, w in grid])
     np.testing.assert_allclose(got, want, atol=2e-5)
+    got = run(tmp_path, 'float v, w, o[IK_NPAR]; while (scanf("%f %f", &v, &w) == 2) { ikFeedforward(v, w, o, 0.34f, 1.3f); for (int i = 0; i < 9; i++) '
+              'printf("%.7g ", o[i]); printf("\\n"); }', grid)
+    np.testing.assert_allclose(got, [np.asarray(g.feedforward_params(v, w, lag=0.34, gain=1.3)) for v, w in grid], atol=2e-5)
 
 
 def test_stick(tmp_path):

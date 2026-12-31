@@ -378,6 +378,10 @@ static const float IK_S_FF = 0.25f, IK_LAM_FF = 0.25f, IK_GF_RATE_S_PATTERN = 1.
 #endif
 #endif
 static const float IK_K_SPEED = 0.0265f, IK_KAPPA_PIVOT = 4.5f, IK_TURN_ARM = 0.1325f, IK_FF_T = 1.5f, IK_FF_L_OUT_MAX = 3.5f;
+#ifndef IK_LAG                     // model.ik_lag, ik_lag_gain: the basic gait without R2
+#define IK_LAG 0.25f
+#define IK_LAG_GAIN 1.0f
+#endif
 static const float IK_FF_H_FRONT = 0.5f, IK_FF_H_REAR = 2.0f;
 static const float IK_DIR_L0 = 1.0f, IK_DIR_RATE_S = 0.5f;
 static const float IK_PI = 3.14159265358979f;
@@ -433,15 +437,17 @@ inline float yawLimit(float v, float yawMax, float perV, float liftFraction, flo
   return (w > 0 ? w : 0.0f) * (1.0f - (1.0f - liftFactor) * f);
 }
 // The user's gait for the command: v [m/s], yaw rate [rad/s] -> 7 params (feedforward_params).
-inline void ikFeedforward(float v, float yaw, float out[IK_NPAR]) {
+// lag, gain: hind leg behind the front leg of its side [cycles] and the way per cycle it gives (feedforward_params).
+inline void ikFeedforward(float v, float yaw, float out[IK_NPAR], float lag = 0.25f, float gain = 1.0f) {
   float av = fabsf(v), sgn = v < 0 ? -1.0f : 1.0f;
   float kappa = av > 1e-4f ? yaw / v : 0.0f;
   float r = 1.0f - fabsf(kappa) / IK_KAPPA_PIVOT;
   r = r < 0 ? 0 : (r > 1 ? 1 : r);
   float lMeanMax = IK_FF_L_OUT_MAX * (1.0f + r) / 2.0f;
-  float T = lMeanMax * IK_K_SPEED / (av > 1e-4f ? av : 1e-4f);
+  float kSpeed = v > 0 ? IK_K_SPEED * (1.0f + (gain - 1.0f) * r) : IK_K_SPEED;
+  float T = lMeanMax * kSpeed / (av > 1e-4f ? av : 1e-4f);
   T = T < IK_LO[6] ? IK_LO[6] : (T > IK_FF_T ? IK_FF_T : T);
-  float lMean = av * T / IK_K_SPEED;
+  float lMean = av * T / kSpeed;
   float outer = 2.0f * lMean / (1.0f + r), inner = 2.0f * lMean * r / (1.0f + r);
   if (fabsf(yaw) > IK_KAPPA_PIVOT * av + 1e-6f) {          // tight turn or on the spot: the inner side steps backward
     float d = IK_TURN_ARM * fabsf(yaw) + (1.0f - IK_KAPPA_PIVOT * IK_TURN_ARM) * av;
@@ -454,7 +460,7 @@ inline void ikFeedforward(float v, float yaw, float out[IK_NPAR]) {
   out[0] = sgn * left; out[1] = sgn * right; out[2] = sgn * left; out[3] = sgn * right;
   out[4] = IK_FF_H_FRONT; out[5] = IK_FF_H_REAR; out[6] = T;
 #ifdef IK_GAIT_FAMILY
-  out[7] = IK_S_FF; out[8] = IK_LAM_FF;
+  out[7] = IK_S_FF; out[8] = lag;
   for (int i = 9; i < IK_NPAR; i++) out[i] = 0.0f;        // lean: feed-forward 0
 #endif
 }
@@ -547,8 +553,9 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
   const float dt = p.dt * p.nFrames;
   float target[IK_NPAR];
 #ifdef IK_PAWS
-  (void)feedforward;                       // the gait comes from the command alone
-  ikFeedforward(cmd[0], cmd[1], target);
+  (void)feedforward;                       // the gait comes from the command alone; without R2 with its own lag
+  float calm = 1.0f - s.lift / IK_LIFT_MAX_CM;
+  ikFeedforward(cmd[0], cmd[1], target, IK_LAM_FF + (IK_LAG - IK_LAM_FF) * calm, 1.0f + (IK_LAG_GAIN - 1.0f) * calm);
   target[5] -= IK_DROP_H_REAR * s.drop;
 #ifdef IK_RHYTHM                           // ik_gait_gen.rhythm
   {

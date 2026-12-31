@@ -48,7 +48,7 @@ NEWER = {"reward": {"fac_jitter": 0.0, "fac_paw_smooth": 1.0, "fac_body_height":
          "command": {"p_lift_edges": 0.0, "lift_from_cm": 0.0, "yaw_max": 0.0, "yaw_max_per_v": 3.5, "yaw_lift_factor": 0.45, "p_spin": 0.0, "spin_min": 0.2,
                      "yaw_track_rel": 0.0},
          "model": {"control_hz": 50, "timestep": 0.004, "friction_cone": "pyramidal", "solver_steps": 4, "solver_ls_steps": 8,
-                   "impratio": 1.0, "contacts": "all", "act_delay_ms": None, "ik_mode": "params", "ik_rhythm": False, "ik_paw_range_cm": 2.0,
+                   "impratio": 1.0, "contacts": "all", "act_delay_ms": None, "ik_mode": "params", "ik_rhythm": False, "ik_lag": 0.25, "ik_lag_gain": 1.0, "ik_paw_range_cm": 2.0,
                    "ik_paw_rate_s": 0.15, "ik_swing_h_cm": [1.5, 2.0], "ik_level": False,
                    "servo_strength_rand": 0.0, "tilt_bias_deg": 0.0, "tilt_noise_deg": 0.0, "gyro_noise": 0.0}}
 

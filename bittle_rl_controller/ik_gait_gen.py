@@ -277,18 +277,21 @@ def initial_params(n=N_PARAMS):
     return jp.array(([0.0] * 6 + [T_INIT, S_FF, LAM_FF] + [0.0, 0.0])[:n], dtype=jp.float32)
 
 
-def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
+def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS, lag=LAM_FF, gain=1.0):
     """Commanded speed [m/s] and yaw rate [rad/s] -> the original gait as 9 parameters.
     Curvature kappa = yaw / v (+ = left); the inner side steps r times as far as the outer. The
     cycle stays FF_T unless the outer step would exceed FF_L_OUT_MAX, then it gets shorter
-    (down to T_MIN). Tighter than KAPPA_PIVOT, or on the spot (v = 0): the inner side steps backward. drop [cm]: lowered body, flatter rear swing."""
+    (down to T_MIN). lag: the hind leg this much of a cycle behind the front leg of its side; gain: the way per cycle that this
+    lag gives, against LAM_FF (straight forward; it fades to 1 towards
+    KAPPA_PIVOT, and is 1 backward). Tighter than KAPPA_PIVOT, or on the spot (v = 0): the inner side steps backward. drop [cm]: lowered body, flatter rear swing."""
     av = jp.abs(v_cmd)
     sgn = jp.where(v_cmd < 0, -1.0, 1.0)
     kappa = jp.where(av > 1e-4, yaw_cmd / jp.where(av > 1e-4, v_cmd, 1.0), 0.0)
     r = jp.clip(1.0 - jp.abs(kappa) / KAPPA_PIVOT, 0.0, 1.0)
     l_mean_max = FF_L_OUT_MAX * (1.0 + r) / 2.0
-    T = jp.clip(l_mean_max * K_SPEED / jp.maximum(av, 1e-4), T_MIN, FF_T)
-    l_mean = av * T / K_SPEED
+    k_speed = K_SPEED if isinstance(gain, float) and gain == 1.0 else K_SPEED * (1.0 + (gain - 1.0) * r * (v_cmd > 0))
+    T = jp.clip(l_mean_max * k_speed / jp.maximum(av, 1e-4), T_MIN, FF_T)
+    l_mean = av * T / k_speed
     outer, inner = 2.0 * l_mean / (1.0 + r), 2.0 * l_mean * r / (1.0 + r)
     tight = jp.abs(yaw_cmd) > KAPPA_PIVOT * av + 1e-6
     d = TURN_ARM * jp.abs(yaw_cmd) + (1.0 - KAPPA_PIVOT * TURN_ARM) * av
@@ -301,7 +304,7 @@ def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
     right = jp.where(to_left, outer, inner)
     L = sgn * jp.stack([left, right, left, right])
     h_rear = jp.asarray(FF_H[1]) if drop is None else FF_H[1] - DROP_H_REAR * drop
-    rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(LAM_FF)])
+    rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(lag, jp.float32)])
     return jp.concatenate([L, rest, jp.zeros(n - N_PARAMS)]).astype(jp.float32)
 
 

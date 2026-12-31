@@ -518,3 +518,25 @@ def test_r2_from_a_height_on(tmp_path):
     old = np.asarray(ik_gait_gen.paw_mode_heights(p, (1.5, 2.0), jp.asarray(1.75), 1.75))
     np.testing.assert_allclose(low, [1.0, 1.0, 1.3, 1.3], atol=1e-5)
     np.testing.assert_allclose(high, old, atol=0.1)
+
+
+def test_calm_basic_gait(tmp_path):
+    """model.ik_lag: the hind legs later without R2, more way per cycle: at 0.2 m/s the basic gait alone rocks less than half as
+    much and keeps the speed. With full R2 the old gait."""
+    cfg = _cfg("bittle_calm_gait_64")
+    m = cfg["model"]
+    assert (m["ik_lag"], m["ik_lag_gain"], m["ik_swing_h_cm"], m["ik_rhythm"], cfg["command"]["lift_from_cm"]) == (0.34, 1.3, [1.0, 1.3], False, 0.7)
+
+    def walk(model, v, lift):
+        env = _env(tmp_path, {**cfg, "model": {**m, **model}}, cmd_schedule=[(0.0, v, 0.0, 0.0, lift)], ground=Terrain.make())
+
+        def step(s, _):
+            s = env.step(s, jp.zeros(12))
+            return s, (s.pipeline_state.q, s.pipeline_state.qd[3:5], s.info["ik_params"])
+        q, w, p = [np.asarray(x) for x in jax.jit(lambda s: jax.lax.scan(step, s, None, length=300))(env.reset(jax.random.PRNGKey(0)))[1]]
+        return np.linalg.norm(q[-1, :2] - q[100, :2]) / 3.98, np.abs(w[100:]).mean(), p[-1]
+    old = {"ik_lag": 0.25, "ik_lag_gain": 1.0}
+    v1, wobble1, p1 = walk({}, 0.2, 0.0)
+    v0, wobble0, p0 = walk(old, 0.2, 0.0)
+    assert 0.18 < v1 < 0.215 and wobble1 < 0.5 * wobble0 and p1[8] == pytest.approx(0.34) and p1[6] == pytest.approx(1.3 * p0[6], rel=1e-3)
+    np.testing.assert_allclose(walk({}, 0.06, 1.75)[2], walk(old, 0.06, 1.75)[2], atol=1e-5)

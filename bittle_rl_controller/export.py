@@ -181,6 +181,7 @@ def build_pack(run_dir, ckpt=None):
             ik["cmd_vx_min_lift"], ik["cmd_vx_lift"] = (float(v) for v in c["lift_vx_range"])
         ik["lift_backward"] = bool(c.get("lift_backward", True))
     if paws:
+        ik["lag"] = [float(mdl.get("ik_lag", 0.25)), float(mdl.get("ik_lag_gain", 1.0))]
         ik["rhythm"] = bool(mdl.get("ik_rhythm", False))
         ik["paws"] = {"range_cm": float(mdl["ik_paw_range_cm"]), "rate_s": float(mdl["ik_paw_rate_s"]),
                       "swing_h_cm": [float(v) for v in mdl["ik_swing_h_cm"]]}
@@ -264,6 +265,9 @@ def write_header(pack: PolicyPack, path, source=""):
             f"#define IK_S_MIN {_cf(pack.ik['s_min'])}   // lowest swing fraction (trained model.ik_swing_min)"]),
         *([] if not pack.ik.get("paws") else [
             "#define IK_PAWS 1",
+            *([] if pack.ik.get("lag", [0.25, 1.0]) == [0.25, 1.0] else [
+                f"#define IK_LAG {_cf(pack.ik['lag'][0])}   // basic gait without R2: hind leg this much of a cycle behind the front leg of its side",
+                f"#define IK_LAG_GAIN {_cf(pack.ik['lag'][1])}   // way per cycle it gives, against 0.25"]),
             *(["#define IK_RHYTHM 1   // one more output: the rhythm of all legs"] if pack.ik.get("rhythm") else []),
             f"#define IK_PAW_RANGE_CM {_cf(pack.ik['paws']['range_cm'])}   // paw corrections: +- this, full range in IK_PAW_RATE_S",
             f"#define IK_PAW_RATE_S {_cf(pack.ik['paws']['rate_s'])}",

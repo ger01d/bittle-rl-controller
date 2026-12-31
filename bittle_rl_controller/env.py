@@ -183,7 +183,7 @@ class BittleEnv(Env):
                  cmd_lift_backward: bool = True, cmd_lift_slow_power: float = 1.0, cmd_p_lift_edges: float = 0.0, cmd_lift_from_cm: float = 0.0,
                  cmd_yaw_max: float = 0.0, cmd_yaw_max_per_v: float = 3.5, cmd_yaw_lift_factor: float = 0.45,
                  cmd_p_spin: float = 0.0, cmd_spin_min: float = 0.2, fac_yaw_track_rel: float = 0.0, servo_error_deg: float = 0.0,
-                 cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params", ik_rhythm: bool = False,
+                 cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params", ik_rhythm: bool = False, ik_lag=0.25, ik_lag_gain=1.0,
                  ik_paw_range_cm: float = 2.0, ik_paw_rate_s: float = 0.15,
                  ik_swing_h_cm=(1.5, 2.0), ik_level: bool = False,
                  servo_strength_rand: float = 0.0, tilt_bias_deg: float = 0.0, tilt_noise_deg: float = 0.0,
@@ -323,6 +323,9 @@ class BittleEnv(Env):
         self._paw_mode = ik_mode == "paws"
         if self._paw_mode and self._ik_npar != ik_gait_gen.N_PARAMS:
             raise ValueError("model.ik_mode 'paws' has no lean outputs: set model.ik_lean 0")
+        self._lag, self._lag_gain = float(ik_lag), float(ik_lag_gain)       # "paws": the basic gait without R2
+        if not ik_gait_gen.LAM_MIN <= self._lag <= ik_gait_gen.LAM_MAX or (not self._paw_mode and (self._lag, self._lag_gain) != (0.25, 1.0)):
+            raise ValueError("model.ik_lag: 0.25 .. 0.5, and only with model.ik_mode 'paws'")
         self._rhythm = bool(ik_rhythm)     # "paws": one more output, the rhythm
         if self._rhythm and not self._paw_mode:
             raise ValueError("model.ik_rhythm needs model.ik_mode 'paws'")
@@ -736,7 +739,11 @@ class BittleEnv(Env):
         phase_prev = jp.where(first_step, 0.0, state.info["ik_phase"])
         dir_prev = jp.where(first_step, 1.0, state.info["ik_dir"])
         if self._paw_mode:                 # the gait comes from the command alone
-            target = ik_gait_gen.feedforward_params(target_vx, cmd_cur[1], drop_cur)
+            lag = {}
+            if (self._lag, self._lag_gain) != (0.25, 1.0):      # with R2: the old lag
+                calm = 1.0 - lift_cur / self._lift_max if self._lift_on else 1.0
+                lag = {"lag": ik_gait_gen.LAM_FF + (self._lag - ik_gait_gen.LAM_FF) * calm, "gain": 1.0 + (self._lag_gain - 1.0) * calm}
+            target = ik_gait_gen.feedforward_params(target_vx, cmd_cur[1], drop_cur, **lag)
             if self._rhythm:
                 target = ik_gait_gen.rhythm(target, action[12])
         else:
@@ -1100,6 +1107,7 @@ def make_env(cfg, xml_path=None, **overrides):
               servo_error_deg=mdl.get("servo_error_deg", 0.0), cog_rand_mm=mdl.get("cog_rand_mm", (0.0, 0.0)),
               control_hz=mdl.get("control_hz", 50), act_delay_ms=mdl.get("act_delay_ms"), ik_mode=mdl.get("ik_mode", "params"),
               ik_rhythm=mdl.get("ik_rhythm", False),
+              ik_lag=mdl.get("ik_lag", 0.25), ik_lag_gain=mdl.get("ik_lag_gain", 1.0),
               ik_paw_range_cm=mdl.get("ik_paw_range_cm", 2.0), ik_paw_rate_s=mdl.get("ik_paw_rate_s", 0.15),
               ik_swing_h_cm=mdl.get("ik_swing_h_cm", (1.5, 2.0)),
               ik_level=mdl.get("ik_level", False), servo_strength_rand=mdl.get("servo_strength_rand", 0.0),
