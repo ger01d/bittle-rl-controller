@@ -323,7 +323,7 @@ class BittleEnv(Env):
         self._paw_mode = ik_mode == "paws"
         if self._paw_mode and self._ik_npar != ik_gait_gen.N_PARAMS:
             raise ValueError("model.ik_mode 'paws' has no lean outputs: set model.ik_lean 0")
-        self._rhythm = bool(ik_rhythm)     # "paws": two more outputs, rhythm and step length
+        self._rhythm = bool(ik_rhythm)     # "paws": one more output, the rhythm
         if self._rhythm and not self._paw_mode:
             raise ValueError("model.ik_rhythm needs model.ik_mode 'paws'")
         self._paw_range, self._paw_rate_s = float(ik_paw_range_cm), float(ik_paw_rate_s)
@@ -382,7 +382,7 @@ class BittleEnv(Env):
     @property
     def observation_size(self) -> Dict[str, int]:
         n_corr = 8 if self._paw_mode else self._ik_npar
-        n_pol = 22 + n_corr + 2 + 4 + 2 * int(self._rhythm) + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41 (+ lean)
+        n_pol = 22 + n_corr + 2 + 4 + int(self._rhythm) + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41 (+ lean)
         # 82 (+ 2: centre of gravity, + 7: paw heights over the ground, slope, roughness, + 1: grip, + 1: servo strength,
         # + 4 per point of terrain.critic_ahead_cm)
         grip = int(self._terrain is not None and bool(self._terrain.grip))
@@ -391,7 +391,7 @@ class BittleEnv(Env):
 
     @property
     def action_size(self) -> int:
-        return ik_gait_gen.N_PAW_ACTIONS + 2 * self._rhythm if self._paw_mode else self._ik_npar + 4      # 12 | 13 (+ lean)
+        return ik_gait_gen.N_PAW_ACTIONS + self._rhythm if self._paw_mode else self._ik_npar + 4      # 12 | 13 (+ lean)
 
     @property
     def backend(self) -> str:
@@ -738,7 +738,7 @@ class BittleEnv(Env):
         if self._paw_mode:                 # the gait comes from the command alone
             target = ik_gait_gen.feedforward_params(target_vx, cmd_cur[1], drop_cur)
             if self._rhythm:
-                target = ik_gait_gen.rhythm_and_step(target, action[12:14])
+                target = ik_gait_gen.rhythm(target, action[12])
         else:
             target = ik_gait_gen.params_ff_residual(target_vx, cmd_cur[1], action[:npar], drop_cur, self._ik_s_min)
         params = ik_gait_gen.rate_limit(params_prev, target, self.dt, self._ik_rate_s)

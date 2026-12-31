@@ -44,9 +44,9 @@
 #if !defined(IK_PAW_RANGE_CM) || !defined(IK_PAW_RATE_S) || !defined(IK_SWING_H_FRONT) || !defined(IK_SWING_H_REAR)
 #error "IK_PAWS needs IK_PAW_RANGE_CM, IK_PAW_RATE_S, IK_SWING_H_FRONT and IK_SWING_H_REAR"
 #endif
-#ifdef IK_RHYTHM                  // model.ik_rhythm: two more outputs (rhythm, step length), what is applied of them at obs [36:38]
-#define PC_OBS 42
-#define PC_NOUT 14
+#ifdef IK_RHYTHM                  // model.ik_rhythm: one more output (the rhythm of all legs), the applied cycle time at obs [36]
+#define PC_OBS 41
+#define PC_NOUT 13
 #else
 #define PC_OBS 40                 // phase at [30:32], shifts [32:36], body height [36], higher steps [37], command [38:40]
 #define PC_NOUT 12
@@ -550,13 +550,13 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
   (void)feedforward;                       // the gait comes from the command alone
   ikFeedforward(cmd[0], cmd[1], target);
   target[5] -= IK_DROP_H_REAR * s.drop;
-#ifdef IK_RHYTHM                           // ik_gait_gen.rhythm_and_step
+#ifdef IK_RHYTHM                           // ik_gait_gen.rhythm
   {
-    float slow = a[12] < -1 ? -1.0f : (a[12] > 1 ? 1.0f : a[12]), wide = a[13] < -1 ? -1.0f : (a[13] > 1 ? 1.0f : a[13]);
+    float slow = a[12] < -1 ? -1.0f : (a[12] > 1 ? 1.0f : a[12]);
     float T = target[6] * (1.0f + 0.4f * slow);
     T = T < IK_LO[6] ? IK_LO[6] : (T > IK_HI[6] ? IK_HI[6] : T);
     for (int k = 0; k < 4; k++) {
-      float L = target[k] * (T / target[6]) * (1.0f + 0.3f * wide);
+      float L = target[k] * (T / target[6]);
       target[k] = L < IK_LO[k] ? IK_LO[k] : (L > IK_HI[k] ? IK_HI[k] : L);
     }
     target[6] = T;
@@ -667,7 +667,6 @@ inline void buildObsCoreIk(const PolicyCfg &p, const float qMj[4], const float y
   if (dphiMax > 0) { for (int k = 0; k < 4; k++) obs[ph + 2 + k] = s.dphi[k] / dphiMax; c = ph + 6; }
 #ifdef IK_RHYTHM
   obs[c++] = 2.0f * (s.params[6] - IK_LO[6]) / (IK_HI[6] - IK_LO[6]) - 1.0f;
-  obs[c++] = 0.25f * (fabsf(s.params[0]) + fabsf(s.params[1]) + fabsf(s.params[2]) + fabsf(s.params[3])) / IK_HI[0];
 #endif
 #ifdef IK_DROP_MAX_CM
   obs[c++] = s.drop / IK_DROP_MAX_CM;

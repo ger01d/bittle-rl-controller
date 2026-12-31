@@ -152,7 +152,7 @@ DEFAULTS = {
         # "paws": the gait parameters come from the command only; the policy moves every paw forward / back and up / down
         # (also on the ground) and shifts its phase: 4 + 4 + 4 = 12 outputs. Not in the firmware yet.
         "ik_mode": "params",
-        "ik_rhythm": False,            # "paws": 2 more outputs (rhythm +- 40 % at the same speed, step length +- 30 %) and 2 more inputs
+        "ik_rhythm": False,            # "paws": one more output (rhythm +- 40 %, the step length follows, so the speed stays) and one more input
         "ik_paw_range_cm": 2.0,        # "paws": largest paw correction, both directions
         "ik_paw_rate_s": 0.15,         # time for a paw correction to move through its full range [s]
         "ik_swing_h_cm": [1.5, 2.0],   # "paws": normal swing height front, rear (R2 still ends at the same height)

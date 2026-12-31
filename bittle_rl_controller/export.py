@@ -264,7 +264,7 @@ def write_header(pack: PolicyPack, path, source=""):
             f"#define IK_S_MIN {_cf(pack.ik['s_min'])}   // lowest swing fraction (trained model.ik_swing_min)"]),
         *([] if not pack.ik.get("paws") else [
             "#define IK_PAWS 1",
-            *(["#define IK_RHYTHM 1   // two more outputs: rhythm and step length of all legs"] if pack.ik.get("rhythm") else []),
+            *(["#define IK_RHYTHM 1   // one more output: the rhythm of all legs"] if pack.ik.get("rhythm") else []),
             f"#define IK_PAW_RANGE_CM {_cf(pack.ik['paws']['range_cm'])}   // paw corrections: +- this, full range in IK_PAW_RATE_S",
             f"#define IK_PAW_RATE_S {_cf(pack.ik['paws']['rate_s'])}",
             f"#define IK_SWING_H_FRONT {_cf(pack.ik['paws']['swing_h_cm'][0])}   // swing height without R2 [cm]",

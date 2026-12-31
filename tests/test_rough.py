@@ -460,15 +460,15 @@ def test_trembling_costs(tmp_path):
     assert want.min() > 5e-3
 
 
-def test_rhythm_and_step_length(tmp_path):
-    """model.ik_rhythm: outputs 12, 13 at 0 give the same walk; + rhythm: slower, longer steps, the same speed; the mirror map
+def test_rhythm(tmp_path):
+    """model.ik_rhythm: output 12 at 0 gives the same walk; + rhythm: slower, longer steps, the same speed; the mirror map
     fits the longer observation."""
     from bittle_rl_controller import symmetry
-    cfg = _cfg("bittle_stride_64")
+    cfg = _cfg("bittle_two_gaits_64_rhythm")
     kw = dict(cmd_schedule=[(0.0, 0.05, 0.0)], ground=Terrain.make())
     new = _env(tmp_path, cfg, **kw)
     old = _env(tmp_path, {**cfg, "model": {**cfg["model"], "ik_rhythm": False}}, **kw)
-    assert (new.action_size, new.observation_size["state"]) == (14, 42) and (old.action_size, old.observation_size["state"]) == (12, 40)
+    assert (new.action_size, new.observation_size["state"]) == (13, 41) and (old.action_size, old.observation_size["state"]) == (12, 40)
 
     def walk(env, act, n=300):
         def step(s, _):
@@ -476,17 +476,15 @@ def test_rhythm_and_step_length(tmp_path):
             return s, (s.pipeline_state.q, s.obs["state"], s.info["ik_params"])
         return [np.asarray(v) for v in jax.jit(lambda s: jax.lax.scan(step, s, None, length=n))(env.reset(jax.random.PRNGKey(0)))[1]]
     qo, oo, _ = walk(old, jp.zeros(12))
-    q0, o0, p0 = walk(new, jp.zeros(14))
+    q0, o0, p0 = walk(new, jp.zeros(13))
     np.testing.assert_allclose(q0, qo, atol=1e-6)
-    np.testing.assert_allclose(np.delete(o0, [36, 37], axis=1), oo, atol=1e-6)
-    q1, o1, p1 = walk(new, jp.zeros(14).at[12].set(1.0))
+    np.testing.assert_allclose(np.delete(o0, 36, axis=1), oo, atol=1e-6)
+    q1, o1, p1 = walk(new, jp.zeros(13).at[12].set(1.0))
     assert p1[-1, 6] == pytest.approx(1.4 * p0[-1, 6], rel=1e-3) and p1[-1, 0] == pytest.approx(1.4 * p0[-1, 0], rel=1e-3)
-    assert o1[-1, 36] > o0[-1, 36] and o1[-1, 37] == pytest.approx(p1[-1, 0] / 4.0, rel=1e-3)
-    p = np.asarray(ik_gait_gen.rhythm_and_step(jp.asarray(p0[-1]), jp.array([0.0, -1.0])))
-    assert p[6] == pytest.approx(p0[-1, 6]) and p[0] == pytest.approx(0.7 * p0[-1, 0], rel=1e-4)
-    assert np.abs(np.asarray(ik_gait_gen.rhythm_and_step(ik_gait_gen.feedforward_params(0.2, 0.0), jp.ones(2)))[:4]).max() <= 4.0
+    assert o1[-1, 36] == pytest.approx(2 * (p1[-1, 6] - 0.4) / 2.1 - 1, abs=1e-5)
+    assert np.abs(np.asarray(ik_gait_gen.rhythm(ik_gait_gen.feedforward_params(0.2, 0.0), 1.0))[:4]).max() <= 4.0
     maps = symmetry.env_maps(new)
-    assert sorted(maps[0]) == list(range(42)) and sorted(maps[2]) == list(range(14)) and maps[1][41] == -1 and (maps[1][36:41] == 1).all()
+    assert sorted(maps[0]) == list(range(41)) and sorted(maps[2]) == list(range(13)) and maps[1][40] == -1 and (maps[1][36:40] == 1).all()
 
 
 def test_r2_from_a_height_on(tmp_path):

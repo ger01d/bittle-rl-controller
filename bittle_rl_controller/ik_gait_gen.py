@@ -305,21 +305,19 @@ def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
     return jp.concatenate([L, rest, jp.zeros(n - N_PARAMS)]).astype(jp.float32)
 
 
-RHYTHM_REL, STEP_REL = 0.4, 0.3         # model.ik_rhythm: cycle time +- 40 %, step length +- 30 %
+RHYTHM_REL = 0.4                         # model.ik_rhythm: cycle time +- 40 %
 
 
-def rhythm_and_step(params, a):
-    """model.ik_rhythm: two more outputs change the gait of all legs together. a[0]: slower (+) or faster rhythm, the steps get
-    longer or shorter with it, so the speed stays; a[1]: longer or shorter steps in the same rhythm."""
-    a = jp.clip(a, -1.0, 1.0)
-    T = jp.clip(params[6] * (1.0 + RHYTHM_REL * a[0]), T_MIN, T_MAX)
-    L = jp.clip(params[0:4] * (T / params[6]) * (1.0 + STEP_REL * a[1]), -L_MAX, L_MAX)
-    return params.at[0:4].set(L).at[6].set(T)
+def rhythm(params, a):
+    """model.ik_rhythm: one more output changes the rhythm of all legs together, + = slower. The steps get longer or shorter
+    with it (up to L_MAX), so the speed stays."""
+    T = jp.clip(params[6] * (1.0 + RHYTHM_REL * jp.clip(a, -1.0, 1.0)), T_MIN, T_MAX)
+    return params.at[0:4].set(jp.clip(params[0:4] * (T / params[6]), -L_MAX, L_MAX)).at[6].set(T)
 
 
 def rhythm_obs(params):
-    """What the policy sees of it: cycle time (T_MIN .. T_MAX -> -1 .. 1), mean step length / L_MAX."""
-    return jp.stack([2.0 * (params[6] - T_MIN) / (T_MAX - T_MIN) - 1.0, jp.mean(jp.abs(params[0:4])) / L_MAX])
+    """What the policy sees of it: the applied cycle time, T_MIN .. T_MAX -> -1 .. 1."""
+    return 2.0 * (params[6:7] - T_MIN) / (T_MAX - T_MIN) - 1.0
 
 
 def params_ff_residual(v_cmd, yaw_cmd, a, drop=None, s_min=S_MIN):
