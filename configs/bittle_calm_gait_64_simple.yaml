@@ -1,0 +1,10 @@
+# bittle_calm_gait_64 with one smoothness rule instead of four: only back and forth of the servo targets costs reward, and less
+# than before. The others (joint speed, changes of gait, phases and paw corrections) punished the same and made the policy
+# explore less.
+extends: bittle_calm_gait_64.yaml
+description: "bittle_calm_gait_64_simple: like bittle_calm_gait_64, trembling is the only smoothness penalty"
+reward:
+  fac_jitter: 2.0
+  fac_slew: 0.0
+  fac_ik_smooth: 0.0
+  fac_paw_smooth: 0.0
