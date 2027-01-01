@@ -30,6 +30,7 @@
 * **New policy `pretrained/bittle_calm_64`:** R2 as a gait switch for rough ground (`command.lift_from_cm`), a calmer basic gait without it
   (`model.ik_lag`), and one smoothness penalty instead of four (`reward.fac_jitter`). Checked in simulation and on an emulated ESP32,
   **not yet on a robot**. Tried and left off by default: the rhythm as an output (`model.ik_rhythm`), averaged outputs (`model.ik_average`).
+* **Film of a training:** `python -m tools.film` draws the robots at several stages of a training, to the horizon.
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
   15 more policy outputs (`configs/bittle_step_32_16.yaml`).

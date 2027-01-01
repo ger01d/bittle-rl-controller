@@ -28,6 +28,7 @@
 | `tools/servo_speed.py` | servo top speed from the step test of `robot.py servospeed` |
 | `tools/fit_model.py`, `tools/fit_sim.cpp`, `tools/fit_worker.py`, `modal_train/fit_modal.py` | fit model values to recordings of Bittle (feed-forward walks, finger taps) |
 | `tools/ckpt_scan.py` | compare checkpoints of runs at fixed commands |
+| `tools/film/` | film of a training: the robots at several of its stages, to the horizon |
 | `modal_train/` | training on a Modal cloud GPU |
 | `tests/` | `pytest tests` — env, gait, symmetry, export, and the firmware C++ compiled with g++ |
 
@@ -94,6 +95,24 @@ of the network.
 * At the lowest position the front knee servos come down to the floor. The model has no floor
   contact for them, so check the clearance there before you increase `drop_max_cm`.
 * `export.py --cmd-vx-low FWD BACK` can lower the top speeds at the lowest position.
+
+### Film of a training
+
+`tools/film` shows a training on rough ground: 64 robots at five of its stages, repeated to the horizon, in front of a sun into which
+a thread runs from every robot. All robots share one policy, and it learns from what all of them experience.
+
+```bash
+python -m tools.film --run runs/my_run --out runs/check --look plain --pictures 0:150        # quick check, 6 s
+python -m tools.film --run runs/my_run --out runs/film --name my_run --font Bangers-Regular.ttf
+```
+
+* `--run` needs the checkpoints of a training (`params_<step>.pkl`) with `terrain.walls`. `pretrained/` only has the last one.
+* Needs ffmpeg, `opencv-python-headless`, `pillow` and, without a screen, OSMesa (`apt install libosmesa6`). The title looks best in
+  [Bangers](https://fonts.google.com/specimen/Bangers) (not part of this repository); without `--font` Pillow's own font is used.
+* Steps: `simulate.py` (~2 min per stage), `draw.py` (`anime.py` is the look), `finish.py` (sun, threads, waves). On 4 CPU cores the
+  film of 35 s takes about an hour. It skips what is already in `--out`, so it can be stopped and go on later.
+* **Real:** the policies, their random variations and when a robot falls. **For the film only:** all walk forward, a robot stays down
+  after a fall and its tile sinks, and a robot without a fall keeps its ground.
 
 ## Firmware
 
