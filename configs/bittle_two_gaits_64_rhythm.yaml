@@ -1,0 +1,5 @@
+# bittle_two_gaits_64 with 13 outputs: the network also chooses the rhythm, the step length follows, so the speed stays.
+extends: bittle_two_gaits_64.yaml
+description: "bittle_two_gaits_64_rhythm: like bittle_two_gaits_64, the network also chooses the rhythm"
+model:
+  ik_rhythm: true

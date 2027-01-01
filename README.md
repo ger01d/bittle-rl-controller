@@ -41,7 +41,7 @@ There are two firmware variants:
 
 | | |
 |---|---|
-| **DualShock firmware** (`firmware/bittle_rl_dualshock`) | Flash it, pair the controller, walk. This is the one to start with. |
+| **DualShock firmware** (`firmware/bittle_rl_dualshock`) | Flash it, pair the controller, walk. This is the one to start with. New policies can be sent over Bluetooth. |
 | **Developer firmware** (`firmware/bittle_rl_dev`) | USB / Bluetooth serial: upload your own trained policies without reflashing, scripted runs, telemetry. See [docs/developer.md](docs/developer.md). |
 
 ## What you need
@@ -101,6 +101,9 @@ pip install -r requirements.txt
 **Check:** open the Serial Monitor (921600 baud, newline) and send `X`. You should get
 `SELFTEST bittle_step ... PASS`. With the Python packages installed, `python tools/robot.py info`
 does the same.
+
+For rough ground there is a second, experimental policy: see
+[docs/developer.md](docs/developer.md#rough-ground-bittle_rough).
 
 Your servo calibration stays when you switch between this firmware and Petoi's OpenCat firmware.
 
@@ -240,8 +243,8 @@ on the robot.
 python -m bittle_rl_controller.export --run runs/my_walk            # writes firmware/bittle_rl_dualshock/policy_weights.h
 ```
 
-With the developer firmware you can upload a policy without reflashing; see
-[docs/developer.md](docs/developer.md). Tests: `pytest tests`.
+Or send it over Bluetooth, without flashing: `python tools/robot.py --bt upload --run runs/my_walk`, see
+[docs/developer.md](docs/developer.md#upload-a-policy-without-flashing). Tests: `pytest tests`.
 
 ## How this was built
 

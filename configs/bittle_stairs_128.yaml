@@ -1,0 +1,8 @@
+# bittle_rough_walls_128 with more and higher stairs: 30 % of the episodes instead of 12.5 %, steps up to 3 cm instead of
+# 2 cm. The best reward and climbing stairs were two different things before: stairs counted too little.
+extends: bittle_rough_walls_128.yaml
+description: "bittle_stairs_128: like bittle_rough_walls_128, stairs in 30 % of the episodes, steps up to 3 cm"
+terrain:
+  shares: [0.15, 0.2, 0.35, 0.3]  # flat, slope, rough, slope + rough
+  stair_share: 0.46               # of the rough ground: 0.65 * 0.46 = 30 % of the episodes
+  stair_max_cm: 3.0

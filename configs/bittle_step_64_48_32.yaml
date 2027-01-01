@@ -1,0 +1,11 @@
+# bittle_step with a small policy: hidden layers 64, 48, 32 and only the 15 action outputs (8,000 instead of 17,000
+# numbers). The exploration noise is one learned number per action (standard PPO). The critic stays large: it runs
+# only in training. Trained from scratch, not copied from bittle_step.
+# pretrained/bittle_step_64_48_32 was trained with this config (ppo.seed 4, the best of seeds 1-4; 60M steps).
+extends: bittle_step.yaml
+description: "bittle_step_64_48_32: bittle_step with a small policy (64-48-32, 15 outputs)"
+network:
+  policy_layers: [64, 48, 32]
+  state_dependent_std: false
+ppo:
+  seed: 4                         # the seed of pretrained/bittle_step_64_48_32

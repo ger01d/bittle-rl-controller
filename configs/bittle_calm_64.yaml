@@ -1,0 +1,6 @@
+# The policy pretrained/bittle_calm_64 (seed 2): R2 as a gait switch, calm basic gait without it, turning on the spot, and one
+# smoothness penalty strong enough for +-1 degree of trembling, as bittle_step.
+extends: bittle_calm_gait_64_simple.yaml
+description: "bittle_calm_64: R2 on rough ground, calm gait without it, turning, trembling +-1 degree, one hidden layer of 64"
+reward:
+  fac_jitter: 3.0

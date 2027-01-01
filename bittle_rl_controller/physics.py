@@ -37,10 +37,11 @@ LEGS_G = 4 * (5.0 + 17.5)                        # the four legs [g] as in bittl
 # Values written in model/bittle.xml (= config.DEFAULTS["model"])
 _MODEL_DEFAULTS = {"kp": 0.661, "forcerange": 0.3, "damping": 0.01719, "armature": 0.00005, "frictionloss": 0.02,
                    "battery_pos": [0.0056, -0.0056, -0.015], "paw_friction": 0.58, "floor_friction": 0.58,
-                   "body_mass_g": 101.0, "battery_mass_g": 58.0, "cog_offset_mm": [0.0, 0.0]}
+                   "body_mass_g": 101.0, "battery_mass_g": 58.0, "cog_offset_mm": [0.0, 0.0], "timestep": 0.004}
+_SOLVER_DEFAULTS = {"friction_cone": "pyramidal", "solver_steps": 4, "solver_ls_steps": 8, "impratio": 1.0, "contacts": "all"}
 
 
-def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
+def build_model_xml(model_cfg=None, xml_path=MODEL_XML, terrain=False, walls=False):
     """MJCF text of the robot model for a config's `model` section.
 
     Defaults (config.DEFAULTS["model"]) return the file unchanged. Otherwise the joint default
@@ -52,14 +53,20 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     battery_mass_g the battery; cog_offset_mm [front-back, sideways (+ = left)] moves the battery so that the
     whole robot's centre of gravity moves by that much. No explicit inertial: brax merges the battery body into
     the main body (brax.io.mjcf._fuse_bodies), and an explicit inertial would make MuJoCo drop its mass.
+    terrain: one plane per paw (ground_LF ..), touched by that paw only; "floor" carries the rest. The env moves them
+    (terrain.py); without the env they are one flat floor. walls: a second plane per paw (wall_LF ..) for edges and walls.
     """
     import re
     with open(xml_path) as f:
         text = f.read()
     mc = dict(_MODEL_DEFAULTS)
     mc.update({k: v for k, v in (model_cfg or {}).items() if k in _MODEL_DEFAULTS})
+    sv = {k: (model_cfg or {}).get(k, v) for k, v in _SOLVER_DEFAULTS.items()}
+    if sv["friction_cone"] not in ("pyramidal", "elliptic") or sv["contacts"] not in ("all", "legs"):
+        raise ValueError(f"model.friction_cone / model.contacts: {sv['friction_cone']!r}, {sv['contacts']!r}")
     flex, knee = _flex_joints(model_cfg or {}), _knee_joint(model_cfg or {})
-    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee:
+    if all(np.allclose(mc[k], _MODEL_DEFAULTS[k]) for k in _MODEL_DEFAULTS) and not flex and not knee and not terrain \
+            and sv == _SOLVER_DEFAULTS:
         return text
 
     def sub(pattern, repl):
@@ -77,6 +84,22 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
     fl = f'friction="{g(mc["floor_friction"])} 0.005 0.0001"'      # MuJoCo's default torsional / rolling values
     sub(r'<geom contype="2" conaffinity="1" friction="[^"]*" ', f'<geom contype="2" conaffinity="1" {fl} ')
     sub(r'<geom name="floor" friction="[^"]*" ', f'<geom name="floor" {fl} ')
+    if float(mc["timestep"]) != _MODEL_DEFAULTS["timestep"]:
+        sub(r'<option timestep="[^"]*"', f'<option timestep="{g(mc["timestep"])}"')
+    if sv != _SOLVER_DEFAULTS:
+        sub(r'(<option timestep="[^"]*") iterations="4" ls_iterations="8"/>',
+            lambda m: f'{m[1]} iterations="{int(sv["solver_steps"])}" ls_iterations="{int(sv["solver_ls_steps"])}" '
+                      f'cone="{sv["friction_cone"]}" impratio="{g(sv["impratio"])}"/>')
+    if terrain:
+        planes = ""
+        for k, leg in enumerate(LEGS):
+            planes += (f'    <geom name="ground_{leg}" {fl} size="0 0 0.05" type="plane" rgba="0 0 0 0" '
+                       f'contype="{4 << k}" conaffinity="0"/>\n')
+            if walls:      # out of reach (5 m below) until the env moves it
+                planes += (f'    <geom name="wall_{leg}" {fl} pos="0 0 -5" size="0 0 0.05" type="plane" rgba="0 0 0 0" '
+                           f'contype="{4 << k}" conaffinity="0"/>\n')
+            sub(f'<geom class="paw" name="paw_{leg}"/>', f'<geom class="paw" name="paw_{leg}" contype="0" conaffinity="{4 << k}"/>')
+        sub(r'(    <geom name="floor" [^>]*/>\n)', lambda m: m[1] + planes)
     sub(r'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="[^"]*"',
         f'name="battery_box" type="box" size="0.045 0.02 0.0075" mass="{g(mc["battery_mass_g"] * 0.001)}"')
     box_g = float(mc["body_mass_g"]) - 4 * SERVO_G
@@ -97,6 +120,11 @@ def build_model_xml(model_cfg=None, xml_path=MODEL_XML):
         if knee:
             servo_joint = f'<joint class="servo_lower_joint" name="{servo}"/>'
             sub(re.escape(servo_joint), servo_joint + knee.replace("LEG", leg))
+    if sv["contacts"] == "legs":
+        off = 'contype="0" conaffinity="0"'
+        sub(r'<geom name="body_box" ', f'<geom name="body_box" {off} ')
+        sub(r'<geom name="battery_box" ', f'<geom name="battery_box" {off} ')
+        sub(r'(<default class="upper_leg">\s*<geom )', lambda m: m[1] + off + " ")
     if "<inertial" in text:
         raise ValueError("bittle.xml must not hold an explicit inertial (brax would drop the battery's mass)")
     return text

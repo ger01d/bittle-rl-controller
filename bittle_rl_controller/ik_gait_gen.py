@@ -74,6 +74,9 @@ def _bounds(n):
 #   curvature  kappa ~= KAPPA_PIVOT * (1 - r), r = inner / outer step length
 K_SPEED = 0.0265            # [m/s per cm/s]
 KAPPA_PIVOT = 4.5           # [1/m] curvature with the inner legs standing (r = 0)
+#   tighter, down to turning on the spot (v = 0): the inner side steps the other way. Side speeds v +- (TURN_ARM * |yaw|
+#   + (1 - KAPPA_PIVOT * TURN_ARM) * v), without a jump at KAPPA_PIVOT
+TURN_ARM = 0.1325           # [m] on the spot: side speed / yaw rate (yaw rate ~= 0.2 rad/cm * L / T)
 FF_T = 1.5                  # the original cycle [s]; shorter only when the outer step would exceed FF_L_OUT_MAX
 FF_L_OUT_MAX = 3.5          # the original step length [cm]
 FF_H = (0.5, 2.0)           # the original swing heights front / rear [cm]
@@ -204,6 +207,12 @@ def lift_speed(cmd, lift, lift_max, vx_range, lift_vx_range, slow_power=1.0):
     return jp.stack([vx_new, omega])
 
 
+def yaw_limit(v, yaw_max, per_v, lift_fraction=0.0, lift_factor=1.0):
+    """Highest turning command [rad/s]: yaw_max on the spot, less with the speed; with full lift only lift_factor of it."""
+    f = jp.clip(lift_fraction, 0.0, 1.0)
+    return jp.maximum(yaw_max - per_v * jp.abs(v), 0.0) * (1.0 - (1.0 - lift_factor) * f)
+
+
 def swing_heights(params, lift=None):
     """Swing height per leg (LF RF LB RB) [cm]: the gait parameters plus the lift."""
     front, rear = params[4], params[5]
@@ -213,8 +222,11 @@ def swing_heights(params, lift=None):
     return jp.stack([front, front, rear, rear])
 
 
-def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None):
-    """Global phase (cycles), the 9 (+ lean) gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order."""
+def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None, paw_x=0.0, paw_up=0.0, heights=None, pitch=None):
+    """Global phase (cycles), the 9 (+ lean) gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order.
+    paw_x, paw_up [cm, per leg]: paw corrections forward and up (leg shorter), in the air and on the ground.
+    heights: swing height per leg instead of swing_heights(). pitch [rad, + = nose down]: the paw targets are turned back
+    by the body's pitch, so they stay below the shoulders / hips as seen from gravity."""
     if params.shape[0] > N_PARAMS:          # lean forward / backward: the body moves over the paws
         centre_x = centre_x - params[N_PARAMS]
     if params.shape[0] > N_PARAMS + 1:      # lean sideways: lower on one side
@@ -222,9 +234,12 @@ def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None):
     p = phase + jp.asarray(offsets)
     lon, ver = gait_path(p, params[7])
     L = params[0:4]
-    H = swing_heights(params, lift)
-    x = centre_x + L * lon
-    h = centre_h - H * ver
+    H = swing_heights(params, lift) if heights is None else heights
+    x = centre_x + L * lon + paw_x
+    h = centre_h - H * ver - paw_up
+    if pitch is not None:
+        c, s = jp.cos(pitch), jp.sin(pitch)
+        x, h = c * x + s * h, c * h - s * x
     q1, q2 = ik_2link(x, -h)
     deg = jp.stack([jp.degrees(q1) - 90.0, jp.degrees(q2) + 90.0], axis=-1)   # (4, 2)
     return deg.reshape(8)
@@ -262,25 +277,50 @@ def initial_params(n=N_PARAMS):
     return jp.array(([0.0] * 6 + [T_INIT, S_FF, LAM_FF] + [0.0, 0.0])[:n], dtype=jp.float32)
 
 
-def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS):
+def feedforward_params(v_cmd, yaw_cmd, drop=None, n=N_PARAMS, lag=LAM_FF, gain=1.0):
     """Commanded speed [m/s] and yaw rate [rad/s] -> the original gait as 9 parameters.
     Curvature kappa = yaw / v (+ = left); the inner side steps r times as far as the outer. The
     cycle stays FF_T unless the outer step would exceed FF_L_OUT_MAX, then it gets shorter
-    (down to T_MIN). drop [cm]: lowered body, flatter rear swing."""
+    (down to T_MIN). lag: the hind leg this much of a cycle behind the front leg of its side; gain: the way per cycle that this
+    lag gives, against LAM_FF (straight forward; it fades to 1 towards
+    KAPPA_PIVOT, and is 1 backward). Tighter than KAPPA_PIVOT, or on the spot (v = 0): the inner side steps backward. drop [cm]: lowered body, flatter rear swing."""
     av = jp.abs(v_cmd)
     sgn = jp.where(v_cmd < 0, -1.0, 1.0)
     kappa = jp.where(av > 1e-4, yaw_cmd / jp.where(av > 1e-4, v_cmd, 1.0), 0.0)
     r = jp.clip(1.0 - jp.abs(kappa) / KAPPA_PIVOT, 0.0, 1.0)
     l_mean_max = FF_L_OUT_MAX * (1.0 + r) / 2.0
-    T = jp.clip(l_mean_max * K_SPEED / jp.maximum(av, 1e-4), T_MIN, FF_T)
-    l_mean = av * T / K_SPEED
+    k_speed = K_SPEED if isinstance(gain, float) and gain == 1.0 else K_SPEED * (1.0 + (gain - 1.0) * r * (v_cmd > 0))
+    T = jp.clip(l_mean_max * k_speed / jp.maximum(av, 1e-4), T_MIN, FF_T)
+    l_mean = av * T / k_speed
     outer, inner = 2.0 * l_mean / (1.0 + r), 2.0 * l_mean * r / (1.0 + r)
-    left = jp.where(kappa > 0, inner, outer)
-    right = jp.where(kappa > 0, outer, inner)
+    tight = jp.abs(yaw_cmd) > KAPPA_PIVOT * av + 1e-6
+    d = TURN_ARM * jp.abs(yaw_cmd) + (1.0 - KAPPA_PIVOT * TURN_ARM) * av
+    T_tight = jp.clip(FF_L_OUT_MAX * K_SPEED / jp.maximum(av + d, 1e-4), T_MIN, FF_T)
+    T = jp.where(tight, T_tight, T)
+    outer = jp.where(tight, (av + d) * T_tight / K_SPEED, outer)
+    inner = jp.where(tight, (av - d) * T_tight / K_SPEED, inner)
+    to_left = jp.where(av > 1e-4, kappa > 0, yaw_cmd > 0)
+    left = jp.where(to_left, inner, outer)
+    right = jp.where(to_left, outer, inner)
     L = sgn * jp.stack([left, right, left, right])
     h_rear = jp.asarray(FF_H[1]) if drop is None else FF_H[1] - DROP_H_REAR * drop
-    rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(LAM_FF)])
+    rest = jp.stack([jp.asarray(FF_H[0]), h_rear, T, jp.asarray(S_FF), jp.asarray(lag, jp.float32)])
     return jp.concatenate([L, rest, jp.zeros(n - N_PARAMS)]).astype(jp.float32)
+
+
+RHYTHM_REL = 0.4                         # model.ik_rhythm: cycle time +- 40 %
+
+
+def rhythm(params, a):
+    """model.ik_rhythm: one more output changes the rhythm of all legs together, + = slower. The steps get longer or shorter
+    with it (up to L_MAX), so the speed stays."""
+    T = jp.clip(params[6] * (1.0 + RHYTHM_REL * jp.clip(a, -1.0, 1.0)), T_MIN, T_MAX)
+    return params.at[0:4].set(jp.clip(params[0:4] * (T / params[6]), -L_MAX, L_MAX)).at[6].set(T)
+
+
+def rhythm_obs(params):
+    """What the policy sees of it: the applied cycle time, T_MIN .. T_MAX -> -1 .. 1."""
+    return 2.0 * (params[6:7] - T_MIN) / (T_MAX - T_MIN) - 1.0
 
 
 def params_ff_residual(v_cmd, yaw_cmd, a, drop=None, s_min=S_MIN):
@@ -294,6 +334,26 @@ def params_ff_residual(v_cmd, yaw_cmd, a, drop=None, s_min=S_MIN):
     p = p.at[6].set(ff[6] * (1.0 + a[6] * RESIDUAL[6]))
     lo, hi = _bounds(n)
     return jp.clip(p, lo.at[7].set(s_min), hi)
+
+
+N_PAW_ACTIONS = 12                      # model.ik_mode "paws": paw_x 4, paw_up 4, phase shifts 4
+
+
+def correction_step(prev, a, max_corr, dt, full_range_s):
+    """Rate-limited corrections toward a * max_corr: -max .. +max in full_range_s."""
+    step = 2.0 * max_corr * dt / full_range_s
+    return prev + jp.clip(jp.clip(a, -1.0, 1.0) * max_corr - prev, -step, step)
+
+
+def paw_mode_heights(params, swing_h, lift, lift_max):
+    """Swing height per leg [cm] for ik_mode "paws": swing_h = (front, rear) at lift 0, and at full lift the same height
+    as in the other mode (front FF_H + LIFT_GAIN * lift_max). Follows params[4], [5]: grows from 0 at the start, and the
+    rear gets flatter with the lowered body."""
+    front, rear = swing_h[0] * params[4] / FF_H[0], swing_h[1] * params[5] / FF_H[1]
+    if lift is not None:
+        front = front + lift * max(FF_H[0] + LIFT_GAIN[0] * lift_max - swing_h[0], 0.0) / lift_max
+        rear = jp.minimum(rear + LIFT_GAIN[1] * lift, max(LIFT_H_REAR_MAX, swing_h[1]))
+    return jp.stack([front, front, rear, rear])
 
 
 def phase_shift_step(prev, a, max_shift, dt, full_range_s):

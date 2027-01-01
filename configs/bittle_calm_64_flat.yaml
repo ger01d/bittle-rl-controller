@@ -1,0 +1,5 @@
+# Experiment: exactly bittle_calm_64, but every robot trains on flat ground. Does the policy then find the long steps of bittle_step?
+extends: bittle_calm_64.yaml
+description: "bittle_calm_64_flat: like bittle_calm_64, flat ground only (experiment)"
+terrain:
+  shares: [1.0, 0.0, 0.0, 0.0]

@@ -1,0 +1,6 @@
+# As bittle_rough_hard with real edges: paving and stairs stop a paw that arrives too low, instead of lifting it up through
+# the edge (terrain.walls), and stairs with steps up to 2 cm. Without them Bittle never learns to get over an edge.
+extends: bittle_rough_hard.yaml
+description: "bittle_rough_walls: slopes 20 degrees, ground 2 cm with real edges, stairs, 50 Hz"
+terrain:
+  walls: true

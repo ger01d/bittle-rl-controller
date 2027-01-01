@@ -10,5 +10,7 @@ mujoco-mjx==3.8.1
 pyyaml
 imageio[ffmpeg]     # videos (evaluate --video)
 pyserial==3.5       # USB link to the robot (tools/robot.py)
+opencv-python-headless   # optional, with pillow: film of a training (tools/film)
+pillow>=10.1
 pytest
 modal==1.6.4        # optional: training on a Modal cloud GPU (modal_train/)

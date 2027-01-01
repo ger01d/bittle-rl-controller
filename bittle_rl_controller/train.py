@@ -58,9 +58,38 @@ def _versions():
     return out
 
 
+def _fixed_std_policy(layers, activation, obs_size, act_size, preprocess):
+    """Policy network with one learned noise parameter per action ("std_param") instead of act_size extra outputs.
+    It returns [means, noise parameters] like brax's own policy MLP, so the tanh-normal distribution, the PPO loss
+    and the symmetry loss work unchanged. Parameter 0 = the noise brax's policy starts with (softplus(0) + 0.001)."""
+    import flax.linen as nn
+    import jax
+    import jax.numpy as jp
+    from brax.training import networks as brax_networks
+
+    class Policy(nn.Module):
+        @nn.compact
+        def __call__(self, x):
+            for k, width in enumerate((*layers, act_size)):          # layer names as in brax's MLP (export.py)
+                x = nn.Dense(width, name=f"hidden_{k}", kernel_init=jax.nn.initializers.lecun_uniform())(x)
+                if k < len(layers):
+                    x = activation(x)
+            std = self.param("std_param", nn.initializers.zeros, (act_size,))
+            return jp.concatenate([x, jp.broadcast_to(std, x.shape)], axis=-1)
+
+    module = Policy()
+    size = obs_size["state"]
+    size = size if isinstance(size, int) else size[-1]
+
+    def apply(processor_params, params, obs):
+        return module.apply(params, preprocess(obs["state"], brax_networks.normalizer_select(processor_params, "state")))
+    return brax_networks.FeedForwardNetwork(init=lambda key: module.init(key, jp.zeros((1, size))), apply=apply)
+
+
 def make_network_factory(net_cfg):
     """Policy / value MLPs (policy sees obs['state'], value sees obs['privileged_state'])."""
     import flax.linen as nn
+    from brax.training import types
     from brax.training.agents.ppo import networks as ppo_networks
 
     activations = {"leaky_relu": nn.leaky_relu, "swish": nn.swish, "relu": nn.relu, "tanh": nn.tanh}
@@ -70,7 +99,7 @@ def make_network_factory(net_cfg):
         kwargs = {}
         if preprocess_observations_fn is not None:
             kwargs["preprocess_observations_fn"] = preprocess_observations_fn
-        return ppo_networks.make_ppo_networks(
+        nets = ppo_networks.make_ppo_networks(
             obs_size, act_size,
             policy_hidden_layer_sizes=tuple(net_cfg["policy_layers"]),
             value_hidden_layer_sizes=tuple(net_cfg["value_layers"]),
@@ -78,6 +107,11 @@ def make_network_factory(net_cfg):
             activation=act_fn,
             **kwargs,
         )
+        if net_cfg.get("state_dependent_std", True):      # runs before this setting: True
+            return nets
+        preprocess = preprocess_observations_fn or types.identity_observation_preprocessor
+        return nets.replace(policy_network=_fixed_std_policy(tuple(net_cfg["policy_layers"]), act_fn, obs_size, act_size,
+                                                             preprocess))
 
     return factory
 
@@ -113,7 +147,8 @@ def train(cfg, run_dir):
     from .physics import build_model_xml
     snap_xml = os.path.join(snap, "bittle.xml")
     with open(snap_xml, "w") as f:
-        f.write(build_model_xml(cfg.get("model"), MODEL_XML))
+        f.write(build_model_xml(cfg.get("model"), MODEL_XML, terrain=bool(cfg.get("terrain", {}).get("enabled")),
+                                walls=bool(cfg.get("terrain", {}).get("walls"))))
     shutil.copy2(os.path.join(PKG_DIR, "env.py"), os.path.join(snap, "env.py"))
     record = dict(cfg, versions=_versions())
     with open(os.path.join(run_dir, "config.json"), "w") as f:
@@ -133,7 +168,7 @@ def train(cfg, run_dir):
         elapsed = time.time() - t_start
         get = lambda k: float(metrics.get(f"episode/{k}", float("nan")))  # noqa: E731
         # Episode sums, same convention as the eval table (sum_reward = episode return).
-        dur = max(get("length") * 0.02, 1e-6)
+        dur = max(get("length") * env.dt, 1e-6)
         print(f"  [train] {int(num_steps):>9d} steps {elapsed:>6.0f}s  {get('sps'):>7.0f} steps/s  "
               f"return {get('sum_reward'):8.3f}  vel_t {get('vel_tracking'):6.3f}  ytrk {get('yaw_track'):6.3f}  "
               f"head {get('heading'):6.3f}  roll {get('orientation'):6.3f}  slew {get('slew'):6.3f}  "
@@ -171,7 +206,7 @@ def train(cfg, run_dir):
             else:
                 row += f"{'N/A':>9s}"
         if "eval/episode_vel_err" in metrics:   # mean |v - cmd| over the eval episodes
-            dur = max(float(metrics.get("eval/avg_episode_length", 1.0)) * 0.02, 1e-6)
+            dur = max(float(metrics.get("eval/avg_episode_length", 1.0)) * env.dt, 1e-6)
             row += f"   verr {float(metrics['eval/episode_vel_err']) / dur:.4f} m/s"
         if "training/sym_loss" in metrics:          # mirror-symmetry loss (bittle_rl_controller/symmetry.py)
             row += f"   sym_loss {float(metrics['training/sym_loss']):.4f}"
@@ -195,6 +230,9 @@ def train(cfg, run_dir):
         if current_step > 0:
             brax_model.save_params(os.path.join(run_dir, f"params_{int(current_step)}.pkl"), params)
 
+    eval_env = None                    # evals on the whole range of difficulties, not on the curriculum's present one
+    if cfg.get("terrain", {}).get("enabled") and cfg["terrain"].get("curriculum"):
+        eval_env = make_env(dict(cfg, terrain=dict(cfg["terrain"], curriculum=False)), xml_path=snap_xml)
     ppo = dict(cfg["ppo"])
     print(f"Run dir: {run_dir}")
     print(f"Training {ppo['num_timesteps']:,} steps on {ppo['num_envs']} envs...")
@@ -206,11 +244,12 @@ def train(cfg, run_dir):
     from . import symmetry
     sym_w = float(cfg.get("symmetry", {}).get("weight", 0.0))
     if sym_w > 0:
-        symmetry.install(sym_w, env.action_size, symmetry.layout_maps(env._ik_npar, env._drop_on, env._lift_on))
+        symmetry.install(sym_w, env.action_size, symmetry.env_maps(env))
         print(f"Mirror-symmetry loss on (weight {sym_w})", flush=True)
     try:
         _, params, _ = ppo_lib.train(
             environment=env,
+            eval_env=eval_env,
             network_factory=make_network_factory(cfg["network"]),
             progress_fn=progress,
             policy_params_fn=save_checkpoint,

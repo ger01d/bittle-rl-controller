@@ -91,7 +91,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
         state = env.step(state, action)
         ps = state.pipeline_state
         out = (ps.q, ps.qd, ps.xpos[env._body_id], ps.xquat[env._body_id], ps.site_xpos[env._paw_site_ids],
-               state.reward, obs_in, state.info["joint_norm"], cmd_in, state.info["ik_params"], action, drop_in,
+               env.paw_z(ps, state.info), state.reward, obs_in, state.info["joint_norm"], cmd_in, state.info["ik_params"], action, drop_in,
                lift_in)
         return (state, rng), out
 
@@ -105,7 +105,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
     t0 = time.time()
     first, traj = jax.device_get(run(jax.random.PRNGKey(seed)))
     print(f"Rollout ({length} steps, JIT included): {time.time() - t0:.1f} s")
-    q, qd, body_pos, body_quat, paw_pos, reward, obs, act, cmd2, ik_params, act_raw, drop, lift = traj
+    q, qd, body_pos, body_quat, paw_pos, paw_z, reward, obs, act, cmd2, ik_params, act_raw, drop, lift = traj
     return {
         "env": env,
         "q": np.concatenate([first[0][None], q]),
@@ -113,6 +113,7 @@ def rollout(cfg, params_path, xml_path, seed=0, cmd_schedule=None, length=None):
         "body_pos": np.concatenate([first[1][None], body_pos]),
         "body_quat": body_quat,
         "paw_pos": paw_pos,
+        "paw_z": paw_z,        # (T, 4) height of the paw centres above the ground
         "reward": reward,
         "obs": obs,            # (T, 39) policy input of step t
         "cmd": cmd2[:, 0],     # (T,) commanded speed [m/s]
@@ -133,19 +134,20 @@ def gait_report(r):
 
     env, dt = r["env"], float(r["env"].dt)
     bq = r["body_quat"]
-    paw_z = r["paw_pos"][:, :, 2]
+    paw_z = r["paw_z"] if "paw_z" in r else r["paw_pos"][:, :, 2]      # above the ground
+    n1 = int(round(1.0 / dt))                                           # steps per second
     contacts = (paw_z < _CONTACT_HEIGHT_THRESHOLD).astype(float)
     rep = {"episode_reward": float(r["reward"].sum()), "paws": {}}
     for i, name in enumerate(("LF", "RF", "LB", "RB")):
         c = contacts[:, i]
         rep["paws"][name] = {"steps": int(((c[1:] - c[:-1]) < -0.5).sum()), "swing_share": float(1.0 - c.mean()),
-                             "lift_mm_p95": float(np.percentile(paw_z[50:, i], 95) * 1000)}
+                             "lift_mm_p95": float(np.percentile(paw_z[n1:, i], 95) * 1000)}
     pv = np.linalg.norm(np.diff(r["paw_pos"][:, :, :2], axis=0), axis=-1) / dt
     cc = contacts[1:] > 0.5
     rep["drag_cm_s"] = [float(pv[cc[:, i], i].mean() * 100) if cc[:, i].any() else 0.0 for i in range(4)]
     w, x, y, z = bq.T
     roll = np.degrees(np.arctan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)))
-    rep["roll_range_deg_per_s"] = float(np.mean([np.ptp(roll[t:t + 50]) for t in range(0, len(roll) - 49, 50)]))
+    rep["roll_range_deg_per_s"] = float(np.mean([np.ptp(roll[t:t + n1]) for t in range(0, len(roll) - n1 + 1, n1)]))
     tcfg = {"default_angles_deg": np.degrees(np.asarray(env._default_angles, float)),
             "joint_range_deg": np.degrees(np.asarray(env._joint_range, float)), "bound_ang_deg": BOUND_ANG_DEG,
             "joint_min_deg": np.array(JOINT_MIN_DEG, float), "joint_max_deg": np.array(JOINT_MAX_DEG, float)}
@@ -193,8 +195,8 @@ def segment_report(r, settle_s=1.0):
         clear = paw_clearance(r["paw_pos"][i0:i1, :, 2])
         rows.append({"drop": drop, "lift": lift, "clearance_front_mm": clear[0], "clearance_rear_mm": clear[1],
                      "belly_mm": float(z[i0:i1].mean() * 1000) - BELLY_BELOW_BODY_MM,
-                     "t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / v_cmd,     # + = faster than commanded (also backward)
-                     "kappa": kappa, "yaw_cmd": kappa * v_cmd, "yaw": w,
+                     "t0": t0, "t1": t1, "cmd": v_cmd, "v": v, "err_pct": 100.0 * (v - v_cmd) / (v_cmd or np.nan),     # + = faster than commanded (also backward)
+                     "kappa": kappa, "yaw_cmd": kappa * (v_cmd or 1.0), "yaw": w,
                      "radius": float(v / w) if abs(w) > 1e-4 and abs(v) > 0.005 else float("inf")})
     return rows
 
@@ -353,7 +355,7 @@ def main(argv=None):
                                            + "".join(f" {n} {x:.1f}" for n, x in zip(("drop", "lift"), d) if x)
                                            for t, v, k, *d in sched))
     r = rollout(cfg, params_path, xml, seed=args.seed, cmd_schedule=sched,
-                length=int(round(10.0 / 0.02)) if args.cmd is not None else None)
+                length=int(round(10.0 * float(cfg["model"].get("control_hz", 50)))) if args.cmd is not None else None)
     rep = gait_report(r)
     rows = segment_report(r)
     print_report(rep, rows)

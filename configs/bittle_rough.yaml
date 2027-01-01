@@ -1,0 +1,21 @@
+# Slopes up to 10 degrees and ground up to 1 cm rough, 240 control steps per second. Simulation only: the firmware can't
+# run this kind of policy yet (model.ik_mode "paws", 240 Hz).
+# The policy moves every paw a little forward / back and up / down, also on the ground, and shifts its phase (12 outputs);
+# step length, rhythm and swing height come from the command. Steps-based PPO values: as bittle_step for the same walking time (x 4.8).
+extends: bittle_step.yaml
+description: "bittle_rough: rough ground and slopes, paw corrections, 240 Hz"
+model:
+  ik_mode: paws
+  ik_lean: 0
+  control_hz: 240
+  timestep: 0.004166666667        # one physics step per control step
+  act_delay_ms: 8.333             # 5 ms servo dead time + about 3 ms computing and servo pulse
+terrain:
+  enabled: true
+ppo:
+  num_timesteps: 288000000
+  episode_length: 1200
+  unroll_length: 96
+  discounting: 0.99367            # 0.97 ** (50 / 240)
+  gae_lambda: 0.98937             # 0.95 ** (50 / 240)
+  seed: 1

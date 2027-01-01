@@ -15,7 +15,8 @@ Header and bin are produced from the same `PolicyPack`, so they cannot drift apa
 constant the firmware needs comes from the trained run (env.py constants + snapshot MJCF);
 nothing policy-specific is hardcoded in the firmware any more.
 
-policy.bin layout (little endian), version 2 (v2 added joint_min/max_deg):
+policy.bin layout (little endian), version 2 (v2 added joint_min/max_deg). Version 3 (model.ik_mode "paws"): the same, but
+W[j*in+i] (the weights of one neuron next to each other, faster) and a last layer with only the act outputs:
     char[4] magic "BRLP" | u16 version | u16 obs | u16 act | u16 n_layers
     u32 layer_in[n_layers] | u32 layer_out[n_layers]
     f32 default_angles_deg[8] | f32 joint_range_deg[8]
@@ -40,9 +41,9 @@ import numpy as np
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(PKG_DIR)
 DEFAULT_HEADER = os.path.join(ROOT, "firmware", "bittle_rl_dualshock", "policy_weights.h")
-MAGIC, VERSION = b"BRLP", 2
+MAGIC, VERSION, VERSION_PAWS = b"BRLP", 2, 3
 NAME_LEN = 32
-FIRMWARE_BLOB_MAX = 69632      # POLICY_BLOB_MAX in bittle_rl_dev.ino
+FIRMWARE_BLOB_MAX = 0x20000    # POLICY_SLOT_BYTES in firmware/*/policy_store.h
 TEST_STEPS = (0, 50, 125, 249)
 FIRMWARE_OBS_SIZES = (39, 40, 41)  # 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm); + model.ik_lean
 
@@ -64,13 +65,27 @@ class PolicyPack:
     def act_size(self):
         return self.layers[-1][0].shape[1] // 2
 
+    @property
+    def version(self):
+        return VERSION_PAWS if (self.ik or {}).get("paws") else VERSION
+
+    def stored_layers(self):
+        """[(in, out, weights in the order of the firmware, bias)]; version 3 without the unused half of the last layer."""
+        out = []
+        for k, (w, b) in enumerate(self.layers):
+            if self.version == VERSION_PAWS:
+                n = self.act_size if k == len(self.layers) - 1 else w.shape[1]
+                w, b = w[:, :n], b[:n]
+            out.append((*w.shape, w.T if self.version == VERSION_PAWS else w, b))
+        return out
+
 
 # --------------------------------------------------------------------------- gather
-def firmware_constants(xml_path, default_pose_deg, joint_range_deg):
+def firmware_constants(xml_path, default_pose_deg, joint_range_deg, period=0.02):
     """Constants of the firmware observation/actuator model, from env.py, the run's MJCF and the
     run's default pose / joint range."""
     from . import physics
-    from .env import ANG_FACTOR, BOUND_ANG_DEG, JOINT_MAX_DEG, JOINT_MIN_DEG, JOINT_VEL_MAX, PERIOD, check_pose_range
+    from .env import ANG_FACTOR, BOUND_ANG_DEG, JOINT_MAX_DEG, JOINT_MIN_DEG, JOINT_VEL_MAX, check_pose_range
 
     pose_deg, range_deg = check_pose_range(default_pose_deg, joint_range_deg)
 
@@ -100,7 +115,7 @@ def firmware_constants(xml_path, default_pose_deg, joint_range_deg):
         "sim_damping": damping.pop(),
         "sim_frictionloss": fric.pop(),
         "sim_dt": float(m.opt.timestep),
-        "sim_nframes": int(round(PERIOD / m.opt.timestep)),
+        "sim_nframes": int(round(period / m.opt.timestep)),
         "sim_inertia": np.array([inertia[n]["link"] + inertia[n]["armature"] for n in physics.JOINT_NAMES]),
     }
 
@@ -118,6 +133,11 @@ def build_pack(run_dir, ckpt=None):
     if cfg["network"]["activation"] != "leaky_relu":
         raise ValueError(f"firmware implements leaky_relu only, run used {cfg['network']['activation']}")
     c, mdl = cfg["command"], cfg["model"]
+    paws = mdl.get("ik_mode", "params") == "paws"
+    if float(mdl.get("control_hz", 50)) != 50 or mdl.get("ik_level"):
+        raise ValueError(f"the firmware can't run control_hz {mdl.get('control_hz')} / ik_level {mdl.get('ik_level')} yet")
+    if paws and not (float(c.get("drop_max_cm", 0.0)) > 0 and float(c.get("lift_max_cm", 0.0)) > 0):
+        raise ValueError("model.ik_mode paws: the firmware needs command.drop_max_cm and command.lift_max_cm > 0")
     if abs(float(c["obs_scale"]) - fm.CMD_OBS_SCALE) > 1e-9:
         raise ValueError(f"command.obs_scale {c['obs_scale']} != firmware CMD_OBS_SCALE {fm.CMD_OBS_SCALE}")
     if abs(float(c["yaw_obs_scale"]) - fm.YAW_OBS_SCALE) > 1e-9:
@@ -126,9 +146,14 @@ def build_pack(run_dir, ckpt=None):
         print(f"WARNING: trained curvature {c['curv_max']} > firmware clamp {fm.CMD_CURV_MAX}")
 
     policy = brax_model.load_params(params_path)[1]["params"]
-    names = sorted(policy, key=lambda k: int(k.split("_")[1]))
+    names = sorted((n for n in policy if n.startswith("hidden_")), key=lambda k: int(k.split("_")[1]))
     layers = [(np.asarray(policy[n]["kernel"], np.float32), np.asarray(policy[n]["bias"], np.float32))
               for n in names]
+    if not cfg["network"].get("state_dependent_std", True):
+        # The policy has only the action outputs. The firmware expects brax's layout, twice as many with the second
+        # half unused: fill it with zeros.
+        w, b = layers[-1]
+        layers[-1] = (np.concatenate([w, np.zeros_like(w)], axis=1), np.concatenate([b, np.zeros_like(b)]))
     for (w0, _), (w1, _) in zip(layers, layers[1:]):
         assert w0.shape[1] == w1.shape[0], "layer sizes do not chain"
 
@@ -149,10 +174,18 @@ def build_pack(run_dir, ckpt=None):
           "cmd_vx_max": float(c["vx_range"][1]),
           # backward top speed [m/s, > 0]: -min(vx_back_range); 0.05 (the firmware default) if none
           "cmd_vx_back_max": float(-min(c["vx_back_range"] or [-0.05])), "drop_max_cm": drop_max, "lift_max_cm": lift_max}
+    if c.get("yaw_max", 0.0) > 0:           # tight curves and turning on the spot
+        ik["turn"] = {k: float(c[k]) for k in ("yaw_max", "yaw_max_per_v", "yaw_lift_factor", "spin_min")}
     if lift_max > 0:
         if c.get("lift_vx_range"):          # trained speed range at full lift = the stick range there
             ik["cmd_vx_min_lift"], ik["cmd_vx_lift"] = (float(v) for v in c["lift_vx_range"])
         ik["lift_backward"] = bool(c.get("lift_backward", True))
+    if paws:
+        ik["lag"] = [float(mdl.get("ik_lag", 0.25)), float(mdl.get("ik_lag_gain", 1.0))]
+        ik["average"] = bool(mdl.get("ik_average", False))
+        ik["rhythm"] = bool(mdl.get("ik_rhythm", False))
+        ik["paws"] = {"range_cm": float(mdl["ik_paw_range_cm"]), "rate_s": float(mdl["ik_paw_rate_s"]),
+                      "swing_h_cm": [float(v) for v in mdl["ik_swing_h_cm"]]}
     step = f"@{ckpt}" if ckpt else ""
     name = f"{cfg.get('run_name', os.path.basename(run_dir.rstrip('/')))}{step}"[:NAME_LEN - 1]
     pack = PolicyPack(name=name, layers=layers, cfg=firmware_constants(xml, *model_pose_range(cfg)),
@@ -164,9 +197,10 @@ def build_pack(run_dir, ckpt=None):
 # --------------------------------------------------------------------------- writers
 def pack_bin(pack: PolicyPack) -> bytes:
     c = pack.cfg
-    out = [MAGIC, struct.pack("<HHHH", VERSION, pack.obs_size, pack.act_size, len(pack.layers))]
-    out.append(struct.pack(f"<{len(pack.layers)}I", *[w.shape[0] for w, _ in pack.layers]))
-    out.append(struct.pack(f"<{len(pack.layers)}I", *[w.shape[1] for w, _ in pack.layers]))
+    out = [MAGIC, struct.pack("<HHHH", pack.version, pack.obs_size, pack.act_size, len(pack.layers))]
+    layers = pack.stored_layers()
+    out.append(struct.pack(f"<{len(layers)}I", *[n for n, _, _, _ in layers]))
+    out.append(struct.pack(f"<{len(layers)}I", *[n for _, n, _, _ in layers]))
     out.append(np.asarray(c["default_angles_deg"], "<f4").tobytes())
     out.append(np.asarray(c["joint_range_deg"], "<f4").tobytes())
     out.append(np.asarray(c["joint_min_deg"], "<f4").tobytes())
@@ -177,8 +211,8 @@ def pack_bin(pack: PolicyPack) -> bytes:
     out.append(np.asarray(c["sim_inertia"], "<f4").tobytes())
     out.append(pack.name.encode()[:NAME_LEN - 1].ljust(NAME_LEN, b"\0"))
     out.append(struct.pack("<I", len(pack.test_obs)))
-    for w, b in pack.layers:
-        out.append(np.ascontiguousarray(w, "<f4").tobytes())   # row-major [in][out] == W[i*out+j]
+    for _, _, w, b in layers:
+        out.append(np.ascontiguousarray(w, "<f4").tobytes())   # row-major [in][out] == W[i*out+j]; version 3 [out][in]
         out.append(np.asarray(b, "<f4").tobytes())
     out.append(np.asarray(pack.test_obs, "<f4").tobytes())
     out.append(np.asarray(pack.test_act, "<f4").tobytes())
@@ -202,8 +236,9 @@ def _c_array(ctype, name, values, per_line=8):
 
 def write_header(pack: PolicyPack, path, source=""):
     c = pack.cfg
-    n_params = sum(w.size + b.size for w, b in pack.layers)
-    arch = " -> ".join([str(pack.obs_size)] + [str(w.shape[1]) for w, _ in pack.layers])
+    layers = pack.stored_layers()
+    n_params = sum(w.size + b.size for _, _, w, b in layers)
+    arch = " -> ".join([str(pack.obs_size)] + [str(n) for _, n, _, _ in layers])
     parts = [
         "// AUTO-GENERATED by bittle_rl_controller/export.py -- do not edit.",
         f"// Policy: {pack.name}   ({source})",
@@ -211,13 +246,15 @@ def write_header(pack: PolicyPack, path, source=""):
         f"// Params: {n_params:,} ({n_params * 4:,} bytes)",
         "#pragma once",
         "",
-        f"#define POLICY_FORMAT_VERSION {VERSION}",
+        f"#define POLICY_FORMAT_VERSION {pack.version}",
         f"#define POLICY_OBS_SIZE {pack.obs_size}",
         f"#define POLICY_ACT_SIZE {pack.act_size}",
         f"#define POLICY_NUM_LAYERS {len(pack.layers)}",
         f'#define POLICY_NAME "{pack.name}"',
         f"#define POLICY_N_TEST {len(pack.test_obs)}",
-        "// IK gait layer (policy_core.h): the 13 (+ lean) outputs steer the gait, which gives the joint targets",
+        "// IK gait layer (policy_core.h): " + ("12 outputs: every paw forward / up and its phase; the gait comes from the command"
+                                                if pack.ik.get("paws") else
+                                                "the 13 (+ lean) outputs steer the gait, which gives the joint targets"),
         "#define POLICY_IK 1",
         "#define IK_FEEDFORWARD 1",
         f"#define IK_PARAM_RATE_S {_cf(pack.ik['rate_s'])}",
@@ -227,6 +264,17 @@ def write_header(pack: PolicyPack, path, source=""):
         "#define IK_GAIT_FAMILY 1   // swing fraction, rear lag (walk..trot), T 0.4..2.5 s",
         *([] if abs(pack.ik.get("s_min", 0.2) - 0.2) < 1e-9 else [
             f"#define IK_S_MIN {_cf(pack.ik['s_min'])}   // lowest swing fraction (trained model.ik_swing_min)"]),
+        *([] if not pack.ik.get("paws") else [
+            "#define IK_PAWS 1",
+            *([] if pack.ik.get("lag", [0.25, 1.0]) == [0.25, 1.0] else [
+                f"#define IK_LAG {_cf(pack.ik['lag'][0])}   // basic gait without R2: hind leg this much of a cycle behind the front leg of its side",
+                f"#define IK_LAG_GAIN {_cf(pack.ik['lag'][1])}   // way per cycle it gives, against 0.25"]),
+            *(["#define IK_AVERAGE 1   // every network output averaged with the one before (model.ik_average)"] if pack.ik.get("average") else []),
+            *(["#define IK_RHYTHM 1   // one more output: the rhythm of all legs"] if pack.ik.get("rhythm") else []),
+            f"#define IK_PAW_RANGE_CM {_cf(pack.ik['paws']['range_cm'])}   // paw corrections: +- this, full range in IK_PAW_RATE_S",
+            f"#define IK_PAW_RATE_S {_cf(pack.ik['paws']['rate_s'])}",
+            f"#define IK_SWING_H_FRONT {_cf(pack.ik['paws']['swing_h_cm'][0])}   // swing height without R2 [cm]",
+            f"#define IK_SWING_H_REAR {_cf(pack.ik['paws']['swing_h_cm'][1])}"]),
         *([] if not pack.ik.get("lean") else [
             f"#define IK_LEAN {int(pack.ik['lean'])}   // balance parameters: 1 lean forward/backward, 2 + lean sideways"]),
         f"#define POLICY_CMD_VX_MAX {pack.ik['cmd_vx_max']:.3f}   // forward top speed: firmware clamp + pad full stick [m/s]",
@@ -241,6 +289,11 @@ def write_header(pack: PolicyPack, path, source=""):
             f"#define POLICY_CMD_VX_BACK_MAX_LIFT {pack.ik.get('cmd_vx_back_lift', pack.ik['cmd_vx_back_max']):.3f}",
             f"#define POLICY_CMD_VX_MIN_LIFT {pack.ik.get('cmd_vx_min_lift', 0.03):.3f}   // slowest forward walk there [m/s]",
             f"#define POLICY_LIFT_BACKWARD {int(pack.ik.get('lift_backward', True))}   // 0: normal steps when walking backward"]),
+        *([] if not pack.ik.get("turn") else [
+            f"#define POLICY_YAW_MAX {_cf(pack.ik['turn']['yaw_max'])}   // tight curves, turning on the spot: highest yaw rate [rad/s]",
+            f"#define POLICY_YAW_MAX_PER_V {_cf(pack.ik['turn']['yaw_max_per_v'])}   // less by this much per m/s",
+            f"#define POLICY_YAW_LIFT_FACTOR {_cf(pack.ik['turn']['yaw_lift_factor'])}   // with full R2",
+            f"#define POLICY_SPIN_MIN {_cf(pack.ik['turn']['spin_min'])}   // slowest turn on the spot"]),
         "",
         "// ---- firmware observation / actuator model constants (from the trained run) ----",
         _c_array("float", "POL_DEFAULT_ANGLES_DEG", c["default_angles_deg"]),
@@ -258,10 +311,10 @@ def write_header(pack: PolicyPack, path, source=""):
         f"static const int POL_SIM_NFRAMES = {c['sim_nframes']};",
         _c_array("float", "POL_SIM_INERTIA", c["sim_inertia"]),
         "// ---- network ----",
-        _c_array("int", "LAYER_IN", [w.shape[0] for w, _ in pack.layers]),
-        _c_array("int", "LAYER_OUT", [w.shape[1] for w, _ in pack.layers]),
+        _c_array("int", "LAYER_IN", [n for n, _, _, _ in layers]),
+        _c_array("int", "LAYER_OUT", [n for _, n, _, _ in layers]),
     ]
-    for k, (w, b) in enumerate(pack.layers):
+    for k, (_, _, w, b) in enumerate(layers):
         parts.append(_c_array("float", f"L{k}_W", w))
         parts.append(_c_array("float", f"L{k}_B", b))
     parts.append("// ---- golden vectors for the on-device self-test (`X` command) ----")
@@ -376,8 +429,8 @@ def main(argv=None):
 
     blob = pack_bin(pack)
     if len(blob) > FIRMWARE_BLOB_MAX:
-        msg = (f"policy.bin is {len(blob):,} bytes; the dev firmware's upload store holds "
-               f"{FIRMWARE_BLOB_MAX:,} (POLICY_BLOB_MAX in bittle_rl_dev.ino)")
+        msg = (f"policy.bin is {len(blob):,} bytes; an upload slot of the firmware holds "
+               f"{FIRMWARE_BLOB_MAX:,} (POLICY_SLOT_BYTES in policy_store.h)")
         if args.no_header:
             raise SystemExit(msg)
         print(f"WARNING: {msg}: only the compiled-in header works for this policy")
@@ -402,7 +455,7 @@ def main(argv=None):
     with open(os.path.join(out_dir, "export.json"), "w") as f:
         json.dump(report, f, indent=2)
 
-    print(f"Policy {pack.name}: {pack.obs_size}->{'->'.join(str(w.shape[1]) for w, _ in pack.layers)}")
+    print(f"Policy {pack.name}: {pack.obs_size}->{'->'.join(str(n) for _, n, _, _ in pack.stored_layers())}")
     print(f"  policy.bin  {len(blob):,} bytes, crc {report['bin_crc32']}   -> {out_dir}/")
     if not args.no_header:
         print(f"  header      {args.header}")

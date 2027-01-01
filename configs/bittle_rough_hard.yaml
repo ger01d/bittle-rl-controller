@@ -1,0 +1,19 @@
+# Harder ground than bittle_rough_50hz: slopes up to 20 degrees and ground up to 2 cm rough. It gets harder for every
+# simulated Bittle as it gets further (terrain.curriculum). Grip, servos and sensor are the same for all of them.
+extends: bittle_rough_50hz.yaml
+description: "bittle_rough_hard: slopes 20 degrees, ground 2 cm, 50 Hz"
+reward:
+  fac_body_height: 2.0            # walk at normal height, duck only where it helps
+model:
+  # Correct grip on slopes at almost the speed of the default solver: half the time step, half the contacts (the body never
+  # touches the ground before the episode ends), and 0.58 * 1.2 friction, because the pyramidal cone has only 71 % of the
+  # grip between its corners.
+  timestep: 0.002
+  contacts: legs
+  paw_friction: 0.696
+  floor_friction: 0.696
+terrain:
+  slope_max_deg: 20.0
+  bump_max_cm: 2.0
+network:
+  state_dependent_std: false      # 12 policy outputs, as the first runs of bittle_rough_50hz

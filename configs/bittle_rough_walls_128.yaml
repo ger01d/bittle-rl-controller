@@ -1,0 +1,7 @@
+# bittle_rough_walls with one hidden layer of 128 (6,796 instead of 15,980 numbers). In the networks with more layers the
+# neurons of the last hidden layer are hardly ever above zero, and the best one with 128, 64 works like a single layer of
+# 128. The critic stays the same. Trained from scratch.
+extends: bittle_rough_walls.yaml
+description: "bittle_rough_walls_128: slopes 20 degrees, ground 2 cm with real edges, stairs, one hidden layer (128)"
+network:
+  policy_layers: [128]

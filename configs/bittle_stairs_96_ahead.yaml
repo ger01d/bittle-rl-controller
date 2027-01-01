@@ -1,0 +1,5 @@
+# bittle_stairs_128_ahead with 96 neurons (5,100 instead of 6,796 numbers), trained from scratch: between 128 and 64.
+extends: bittle_stairs_128_ahead.yaml
+description: "bittle_stairs_96_ahead: like bittle_stairs_128_ahead with one hidden layer of 96"
+network:
+  policy_layers: [96]

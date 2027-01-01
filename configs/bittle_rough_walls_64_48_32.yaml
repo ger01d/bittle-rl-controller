@@ -1,0 +1,6 @@
+# bittle_rough_walls with a small policy: hidden layers 64, 48, 32 (7,708 instead of 15,980 numbers). The critic stays
+# large: it runs only in training. Trained from scratch.
+extends: bittle_rough_walls.yaml
+description: "bittle_rough_walls_64_48_32: slopes 20 degrees, ground 2 cm with real edges, stairs, small policy (64-48-32)"
+network:
+  policy_layers: [64, 48, 32]

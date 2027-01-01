@@ -1,0 +1,5 @@
+# bittle_turn_64 without trembling servo targets: back and forth from step to step costs reward.
+extends: bittle_turn_64.yaml
+description: "bittle_turn_64_calm: like bittle_turn_64, back and forth of the servo targets costs reward"
+reward:
+  fac_jitter: 5.0

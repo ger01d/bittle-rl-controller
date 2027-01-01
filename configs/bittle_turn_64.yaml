@@ -1,0 +1,7 @@
+# Tight curves and turning on the spot (69 degrees/s) in addition to rough ground and stairs. One hidden layer of 64.
+extends: bittle_stairs_64_ahead.yaml
+description: "bittle_turn_64: rough ground, stairs, tight curves and turning on the spot, one hidden layer of 64"
+command:
+  yaw_max: 1.2
+  p_spin: 0.15
+  yaw_track_rel: 0.15

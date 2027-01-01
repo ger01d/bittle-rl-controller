@@ -6,6 +6,8 @@
 //   X (right = right curve): |x| < PAD_CURV_DEADZONE -> kappa = 0 (straight),
 //                     else linear up to +-PAD_CURV_MAX (left = +, as the policy's kappa)
 //   Backward + stick left: kappa > 0, omega = kappa * vx < 0 -- the tail swings left (car-like).
+// Policies that turn on the spot (POLICY_YAW_MAX in the header): padToTurn. Stick sideways (Y in the dead zone) = turn on the
+// spot, left = to the left; otherwise full sideways = the tightest curve at that speed. Fine near the centre (x^1.5).
 // L2 trigger -> body height: 0 released (walking height) .. 1 fully pulled (lowest), linear.
 // R2 trigger -> higher steps: 0 released (normal swing) .. 1 fully pulled (highest), linear.
 // No smoothing: the policy was trained with step commands, and every filter adds latency.
@@ -51,6 +53,25 @@ inline void padToCommand(int32_t ax, int32_t ay, float &vx, float &kappa,
   else if (ry < 0) vx = -(PAD_VX_MIN + (-ry) * (backMax - PAD_VX_MIN));
   else vx = 0.0f;
   kappa = -padRescale(x, PAD_CURV_DEADZONE) * PAD_CURV_MAX;
+}
+
+#define PAD_SPIN_DEADZONE 0.30f   // |x| below: no turning on the spot
+#define PAD_SPIN_BACK 0.35f       // stick sideways and only slightly back: still on the spot, or the turn would flip its direction
+// v as padToCommand; turn: curvature [1/m], or with v = 0 the yaw rate on the spot [rad/s] (0 = stand).
+// limit(v): highest yaw rate at this speed [rad/s]; spinMin: slowest turn on the spot.
+template <class Limit>
+inline void padToTurn(int32_t ax, int32_t ay, float &v, float &turn, float fwdMax, float backMax, float fwdMin, float spinMin, Limit limit) {
+  padToCommand(ax, ay, v, turn, fwdMax, backMax, fwdMin);
+  float x = ax / PAD_AXIS_FULL, s = padRescale(x, PAD_SPIN_DEADZONE);
+  if (s != 0 && ay / PAD_AXIS_FULL < PAD_SPIN_BACK && v <= 0) v = 0.0f;
+  if (v == 0) {
+    float top = limit(0.0f), m = fabsf(s);
+    turn = m > 0 ? spinMin + m * sqrtf(m) * (top - spinMin) : 0.0f;
+    if (x > 0) turn = -turn;
+    return;
+  }
+  float c = padRescale(x, PAD_CURV_DEADZONE), m = fabsf(c);
+  turn = (c > 0 ? -1.0f : 1.0f) * m * sqrtf(m) * limit(v) / fabsf(v);
 }
 
 // raw Bluepad32 trigger -> 0 (released) .. 1 (fully pulled).

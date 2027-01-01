@@ -3,8 +3,9 @@
 // IMU (MPU6050 DMP or ICM42670 Madgwick) + policy network + IK gait layer (policy_core.h) + servos.
 //   Pairing: hold Share + PS until the light bar flashes fast. Options = stand up and walk,
 //   left stick = speed / curve, L2 = body height (pull to crouch), Cross = stop. Light bar: blue idle, green walking, red stopped.
-//   USB serial (921600 baud, newline): `?` info, `X` self-test, `c` calibration pose, `C <dof> <deg>` adjust a joint,
-//   `K` save the calibration, `I` IMU calibration. The servos are never switched off.
+//   USB serial (921600 baud, newline) and Bluetooth serial (`BittleRLCtrl`): `?` info, `X` self-test, `U` policy upload,
+//   `R` back to the compiled-in policy, `c` calibration pose, `C <dof> <deg>` adjust a joint, `K` save the calibration,
+//   `I` IMU calibration. The servos are never switched off.
 // Third-party drivers (ESP32Servo, MPU6050/I2Cdev, ICM42670) are not part of this repository:
 // run `python scripts/fetch_firmware_deps.py` once before compiling.
 
@@ -16,11 +17,16 @@
 #include "MPU6050_6Axis_MotionApps_V6_12.h"
 #include "petoi_icm42670p.h"
 #include "ESP32Servo.h"
-#include <Bluepad32.h>             // DualShock 4 over Bluetooth Classic (BTstack; no Bluetooth serial)
+#include <Bluepad32.h>             // DualShock 4 over Bluetooth Classic (BTstack)
+#include "bt_serial.h"             // Bluetooth serial port next to it: policy upload, commands
 #include "policy_weights.h"
 #include "pad_map.h"               // after policy_weights.h: full stick = POLICY_CMD_VX_MAX
-#include <LittleFS.h>
 #include "policy_core.h"
+#include "policy_store.h"
+#include "step_timing.h"
+#ifdef IK_PAWS                       // the networks for rough ground; bittle_step keeps the sensor code tested on the robot
+#include "imu_burst.h"
+#endif
 #include "imu_filter.h"
 #ifdef POLICY_IK
 #ifdef IK_PHASE_SHIFT_ON
@@ -93,20 +99,17 @@ unsigned long lastCommandTime = 0;
 
 // ============================================================
 // Policy configuration (runtime): network + every constant of the observation/actuator
-// model, taken from the trained run by bittle_rl_controller/export.py. Filled at boot from
-// /policy.bin (LittleFS, uploaded with the `U` command over USB or Bluetooth) or, if that
-// is missing/invalid, from the compiled-in policy_weights.h. Python reference of all math
+// model, taken from the trained run by bittle_rl_controller/export.py. Compiled in (policy_weights.h) or
+// uploaded over USB / Bluetooth with the `U` command (policy_store.h). Python reference of all math
 // below: bittle_rl_controller/firmware_model.py (tests/test_export.py checks it against the sim).
 // ============================================================
 static const int SERVO_MAP[8] = {8, 12, 9, 13, 11, 15, 10, 14};
 PolicyCfg pol;                     // active policy (types and math: policy_core.h)
-// DualShock firmware: COMPILED-IN POLICY ONLY. The Bluetooth gamepad stack (BTstack) needs
-// the static RAM the 64 KB upload buffer used (link error: DRAM overflow by 37 KB). The
-// weights stay in flash as constants (policy_weights.h); changing the policy = export with
-// --header firmware/bittle_rl_dualshock_firmware/policy_weights.h and flash. A /policy.bin
-// from the other firmware is ignored.
+PolicyStore policyStore;           // uploaded policies in flash (policy_store.h)
+PolicyRam policyRam;               // copy of a small network's weights in RAM
+StepTiming timing;                 // measured computing times (step_timing.h)
 static_assert(POLICY_OBS_SIZE == PC_OBS && POLICY_ACT_SIZE == PC_NOUT, "policy header != firmware core");
-static_assert(POLICY_FORMAT_VERSION == 2, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
+static_assert(POLICY_FORMAT_VERSION == PC_FORMAT, "policy_weights.h format != firmware (re-run bittle_rl_controller.export)");
 
 // Names used throughout the (older) diagnostic commands now read the active policy.
 #define DEFAULT_ANGLES_DEG pol.defaultDeg
@@ -122,8 +125,23 @@ void loadCompiledPolicy() {
   pol.name[sizeof(pol.name) - 1] = 0;
   pol.fromFlash = false;
   pol.nLayers = POLICY_NUM_LAYERS;
-  static const float *cw[] = {L0_W, L1_W, L2_W, L3_W};
-  static const float *cb[] = {L0_B, L1_B, L2_B, L3_B};
+  static const float *cw[] = {L0_W, L1_W,
+#if POLICY_NUM_LAYERS > 2
+                              L2_W,
+#endif
+#if POLICY_NUM_LAYERS > 3
+                              L3_W,
+#endif
+                             };
+  static const float *cb[] = {L0_B, L1_B,
+#if POLICY_NUM_LAYERS > 2
+                              L2_B,
+#endif
+#if POLICY_NUM_LAYERS > 3
+                              L3_B,
+#endif
+                             };
+  static_assert(sizeof(cw) / sizeof(cw[0]) == POLICY_NUM_LAYERS, "two to four layers");
   for (int k = 0; k < POLICY_NUM_LAYERS; k++) {
     pol.layerIn[k] = LAYER_IN[k]; pol.layerOut[k] = LAYER_OUT[k];
     pol.W[k] = cw[k]; pol.B[k] = cb[k];
@@ -139,11 +157,6 @@ void loadCompiledPolicy() {
   pol.kp = POL_SIM_KP; pol.forceRange = POL_SIM_FORCERANGE; pol.damping = POL_SIM_DAMPING;
   pol.frictionLoss = POL_SIM_FRICTIONLOSS; pol.dt = POL_SIM_DT; pol.nFrames = POL_SIM_NFRAMES;
   pol.nTest = POLICY_N_TEST; pol.testObs = TEST_OBS; pol.testAct = TEST_ACT;
-}
-
-const char *loadPolicyFromFS(const char *path = "/policy.bin") {
-  (void)path;
-  return "DualShock firmware uses the compiled-in policy only";
 }
 
 SimActuator simActuator(&pol);     // load-free actuator model -> obs[14:22] (policy_core.h)
@@ -297,6 +310,15 @@ float rampFrom[8];
 #define POLICY_LIFT_BACKWARD 1              // 0: normal steps when walking backward
 #endif
 #define CMD_CURV_BACK 1           // 1: curves also backward; 0: kappa forced to 0 backward
+// Policies trained with command.yaw_max: tight curves and turning on the spot. The second number of a command is then the
+// yaw rate [rad/s] if the speed is 0, else the curvature as before; |yaw rate| <= yawMaxNow(speed).
+#ifndef POLICY_YAW_MAX
+#define POLICY_YAW_MAX 0.0f
+#define POLICY_YAW_MAX_PER_V 0.0f
+#define POLICY_YAW_LIFT_FACTOR 1.0f
+#define POLICY_SPIN_MIN 0.2f
+#endif
+#define TURN_ON_SPOT (POLICY_YAW_MAX > 0.0f)
 #define CMD_MAX_SEGMENTS 31
 #define STAND_RAMP_MS 500         // policy pose -> default stance when the command drops to ~0
 float cmdSegV[CMD_MAX_SEGMENTS] = {CMD_DEFAULT};
@@ -409,7 +431,8 @@ imu42670p icm(Wire, 1);  // address_lsb=1 → 0x69
 float imu_quat[4] = {1, 0, 0, 0};
 float imu_gyro_dps[3] = {0, 0, 0};
 
-// Bluetooth Serial
+BtSerial SerialBT;                   // commands and policy upload over Bluetooth (bt_serial.h)
+bool gStartedFromBT = false;         // `G` came over Bluetooth: stop when that link is lost
 // ---- DualShock 4 (Bluepad32) ---------------------------------------------------------------
 // Pairing: hold Share + PS on the controller until the light bar flashes fast; Bittle accepts
 // new controllers while none is connected. Bluepad32 keeps the pairing; afterwards PS connects.
@@ -431,6 +454,7 @@ void onPadConnected(ControllerPtr ctl) {
     pad = ctl;
     padLost = false;
     BP32.enableNewBluetoothConnections(false);    // one driver at a time
+    SerialBT.setVisible(false);
     Serial.printf("GAMEPAD connected: %s\n", ctl->getModelName().c_str());
     padColor(0, 0, 255);
   }
@@ -440,7 +464,8 @@ void onPadDisconnected(ControllerPtr ctl) {
   if (ctl == pad) {
     pad = nullptr;
     padLost = true;
-    BP32.enableNewBluetoothConnections(true);
+    BP32.enableNewBluetoothConnections(!SerialBT.connected());
+    SerialBT.setVisible(true);
     Serial.println("GAMEPAD disconnected");
   }
 }
@@ -487,6 +512,14 @@ float vxFwdMin() {
 }
 
 // Stance at the applied body height [deg]; the default stance without a drop.
+float yawMaxNow(float v) {
+#ifdef IK_LIFT_MAX_CM
+  return yawLimit(v, POLICY_YAW_MAX, POLICY_YAW_MAX_PER_V, ikState.lift / LIFT_MAX_CM, POLICY_YAW_LIFT_FACTOR);
+#else
+  return 0.0f;
+#endif
+}
+
 void stanceDeg(float deg[8]) {
   if (DROP_MAX_CM > 0.0f) ikStanceDeg(ikState, deg);
   else for (int i = 0; i < 8; i++) deg[i] = DEFAULT_ANGLES_DEG[i];
@@ -840,6 +873,9 @@ void imuSetup() {
 
 ImuFilter imuFilter;               // tilt from gyro + accelerometer (imu_filter.h), ICM42670
 bool imuFilterReady = false;       // false: take over the driver's orientation first
+#ifdef IK_PAWS
+ImuBurst imuBurst;                 // one short transfer instead of the driver's four (imu_burst.h)
+#endif
 
 bool readIMU() {
   if (imuType == IMU_MPU6050) {
@@ -858,7 +894,14 @@ bool readIMU() {
     return true;
 
   } else if (imuType == IMU_ICM42670) {
+#ifdef IK_PAWS
+    const unsigned long t0 = micros();
+    if (!imuBurst.read(Wire, t0, icm.imuData.accel, icm.imuData.gyro)) return false;   // nothing new
+    timing.imu.add(micros() - t0);
+    icm.transformIMUDataWithOffset();
+#else
     icm.getImuGyro();
+#endif
     static float last[6];
     static unsigned long tLast = 0;
     const float v[6] = {icm.ax_real, icm.ay_real, icm.az_real, icm.gx_real, icm.gy_real, icm.gz_real};
@@ -940,8 +983,8 @@ void processSerialFrom(Stream &port) {
     case '?': {
       // Info: active policy + IMU type + heap, then one IMU line (as before)
       if (port.available() && port.peek() == '\n') port.read();
-      port.printf("POLICY %s source=%s layers=%d obs=%d act=%d kp=%.3f force=%.3f damp=%.4f I0=%.2e jvmax=%.2f\n",
-                  pol.name, pol.fromFlash ? "flash" : "compiled", pol.nLayers, POLICY_OBS_SIZE,
+      port.printf("POLICY %s source=%s weights=%s layers=%d obs=%d act=%d kp=%.3f force=%.3f damp=%.4f I0=%.2e jvmax=%.2f\n",
+                  pol.name, pol.fromFlash ? "uploaded" : "compiled", policyRam.used() ? "RAM" : "flash", pol.nLayers, POLICY_OBS_SIZE,
                   POLICY_ACT_SIZE, pol.kp, pol.forceRange, pol.damping, pol.inertia[0], pol.jointVelMax);
       port.printf("IMU %s  heap_free=%u  fw=%s %s\n", imuType == IMU_MPU6050 ? "MPU6050" : "ICM42670",
                   (unsigned)ESP.getFreeHeap(), __DATE__, __TIME__);
@@ -951,6 +994,7 @@ void processSerialFrom(Stream &port) {
                   battVolt < BATT_PRESENT_V ? "no battery / BMS off" : "battery present",
                   BATT_LOW_START_V, BATT_LOW_STOP_V, BATT_SHUTDOWN_V,
                   battSimV >= 0.0f ? " [SIMULATED]" : "");
+      timing.print(port);
       port.print("CALIB");
       for (int i = 8; i < DOF; i++) port.printf(" %d:%d", i, servoCalib[i]);
       port.println();
@@ -1323,9 +1367,34 @@ void processSerialFrom(Stream &port) {
     }
 
     case 'U': {
-      // Policy upload is not available in the DualShock firmware (compiled-in policy only).
-      port.readStringUntil('\n');
-      port.println("ERR upload not supported: DualShock firmware uses the compiled-in policy (export --header + flash)");
+      // Policy upload over USB or Bluetooth: "U <size> <crc32 hex>\n", then the bytes (receiveUpload).
+      // Any error keeps the current policy.
+      String args = port.readStringUntil('\n');
+      unsigned long size = 0, crcHex = 0;
+      if (sscanf(args.c_str(), " %lu %lx", &size, &crcHex) != 2 || size < 64) { port.println("ERR usage: U <size> <crc32hex>"); break; }
+      const char *err = policyStore.beginWrite(size);
+      if (err) { port.printf("ERR %s\n", err); break; }
+      padColor(255, 255, 255);               // white: receiving
+      bool ok = receiveUpload(port, size, crcHex, [](const uint8_t *d, size_t n, size_t) { return policyStore.write(d, n); });
+      if (ok && (err = policyStore.finish(pol))) { ok = false; port.printf("ERR policy rejected: %s\n", err); }
+      if (ok) {
+        policyRam.load(pol);
+        simActuator.reset();
+        port.printf("DONE %s (%lu bytes)\n", pol.name, size);
+        padRumble(150);
+      }
+      padColor(0, 0, 255);
+      break;
+    }
+
+    case 'R': {
+      // Back to the compiled-in policy; an uploaded one is no longer used.
+      if (port.available() && port.peek() == '\n') port.read();
+      loadCompiledPolicy();
+      policyStore.forget();
+      policyRam.load(pol);
+      simActuator.reset();
+      port.printf("DONE %s (compiled-in)\n", pol.name);
       break;
     }
 
@@ -1341,6 +1410,7 @@ void processSerialFrom(Stream &port) {
       }
       gRunLimitMs = (gSec > 0.0f) ? (unsigned long)(min(gSec, 120.0f) * 1000.0f) : 30000UL;
       gPadSession = false;
+      gStartedFromBT = (&port == (Stream *)&SerialBT);
       if (!autonomousMode && battVolt < BATT_LOW_START_V) {
         port.printf("REFUSED: battery %.2f V < %.1f V (low or not connected) -- charge it\n",
                     battVolt, BATT_LOW_START_V);
@@ -1379,6 +1449,7 @@ void processSerialFrom(Stream &port) {
 
 void processSerial() {
   processSerialFrom(Serial);
+  processSerialFrom(SerialBT);
 }
 
 // ============================================================
@@ -1394,21 +1465,21 @@ void setup() {
   BP32.setup(&onPadConnected, &onPadDisconnected);   // gamepad stack (BTstack) on core 0
   BP32.enableNewBluetoothConnections(true);
   BP32.enableVirtualDevice(false);
+  SerialBT.begin("BittleRLCtrl");
   const uint8_t *bd = BP32.localBdAddress();
   Serial.printf("Gamepad: Bluepad32 %s, Bittle BT address %02X:%02X:%02X:%02X:%02X:%02X\n", BP32.firmwareVersion(),
                 bd[0], bd[1], bd[2], bd[3], bd[4], bd[5]);
 
   servoMutex = xSemaphoreCreateMutex();
 
-  // Policy: compiled-in first, then /policy.bin from LittleFS if present and valid.
+  // Policy: the uploaded one if it is valid and belongs to this build, else the compiled-in one.
   loadCompiledPolicy();
-  if (!LittleFS.begin(true)) {                 // format on first use
-    Serial.println("LittleFS mount failed -- using compiled-in policy");
-  } else {
-    const char *err = loadPolicyFromFS();
-    if (err) Serial.printf("Policy from flash not loaded (%s) -- using compiled-in policy\n", err);
+  {
+    const char *err = policyStore.begin(pol);
+    if (err) Serial.printf("Uploaded policy: %s -- using the compiled-in one\n", err);
   }
-  Serial.printf("Policy: %s (%s)\n", pol.name, pol.fromFlash ? "flash" : "compiled");
+  policyRam.load(pol);
+  Serial.printf("Policy: %s (%s, weights in %s)\n", pol.name, pol.fromFlash ? "uploaded" : "compiled", policyRam.used() ? "RAM" : "flash");
 
   loadCalibration();
   attachAllServos();
@@ -1420,7 +1491,7 @@ void setup() {
 
   imuSetup();
 
-  Serial.println("Ready. Commands: v/V (stream on/off), ? (info + IMU), X (policy self-test), U (policy upload), I (IMU recalib)");
+  Serial.println("Ready. Commands: v/V (stream on/off), ? (info + IMU), X (policy self-test), U (policy upload), R (back to the compiled-in policy), I (IMU recalib)");
   Serial.println("  c (zero pose), C/K (calib offset/save), m/M (joints), G (autonomous RL); servos are never switched off");
 }
 
@@ -1457,6 +1528,7 @@ void stopAutonomous(const char *reason) {
   gPadSession = false;
   parkPose();
   Serial.println("PARKED (zero pose, holding)");
+  timing.print(Serial);
 }
 
 bool killRequested() {
@@ -1464,15 +1536,16 @@ bool killRequested() {
   // commands are never parsed while autonomous -- in an earlier firmware a byte arriving
   // during readIMU() went to processSerial(), was dropped as an unknown command, and the
   // robot kept walking after the host had disconnected.
-  if (Serial.available()) {
+  if (Serial.available() || SerialBT.available()) {
     while (Serial.available()) Serial.read();
+    while (SerialBT.available()) SerialBT.read();
     return true;
   }
   return false;
 }
 
 // Start a gamepad session (Options): same start as `G`, command = live stick, stops on Cross,
-// gamepad loss, run limit (PAD_RUN_LIMIT_S), low battery or any USB byte.
+// gamepad loss, run limit (PAD_RUN_LIMIT_S), low battery or any byte on USB or Bluetooth serial.
 void startGamepadSession() {
   if (battVolt < BATT_LOW_START_V) {
     Serial.printf("GAMEPAD start REFUSED: battery %.2f V < %.1f V\n", battVolt, BATT_LOW_START_V);
@@ -1509,6 +1582,16 @@ void startGamepadSession() {
 void loop() {
   vTaskDelay(1);                    // let the Bluetooth stack breathe (Bluepad32 recommendation)
   BP32.update();                    // newest gamepad state (non-blocking)
+  SerialBT.realtime = autonomousMode;
+  {                                 // no search for new gamepads while a computer is connected: it slows the upload down
+    static bool btWas = false;
+    bool bt = SerialBT.connected();
+    if (bt != btWas) {
+      btWas = bt;
+      if (!pad) BP32.enableNewBluetoothConnections(!bt);
+      Serial.println(bt ? "BLUETOOTH serial connected" : "BLUETOOTH serial disconnected");
+    }
+  }
   {
     bool st = pad && pad->miscStart(), sp = pad && pad->a();
     padStartEdge = st && !padPrevStart;
@@ -1521,6 +1604,7 @@ void loop() {
   if (autonomousMode && battVolt < BATT_LOW_STOP_V) { stopAutonomous("battery low"); return; }
   if (autonomousMode) {
     if (killRequested()) { stopAutonomous("key"); return; }
+    if (!gPadSession && gStartedFromBT && !SerialBT.connected()) { stopAutonomous("bluetooth disconnected"); return; }
     if (gPadSession && (padLost || pad == nullptr)) { stopAutonomous("gamepad disconnected"); return; }
     if (gPadSession && padStopEdge) { stopAutonomous("gamepad stop"); return; }
     if (gPhase == G_RUN && millis() - gPhaseStart >= gRunLimitMs) { stopAutonomous("run time limit"); return; }
@@ -1559,6 +1643,7 @@ void loop() {
           gPhaseStart = now;
           gStanding = false;
           cmdRequested = -1.0f;
+          timing.reset();
           activeSerial->println("POLICY RUNNING");
         }
       }
@@ -1576,12 +1661,17 @@ void loop() {
       if (DROP_MAX_CM > 0.0f) ikDropStep(ikState, dropRequested, DROP_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
       if (!POLICY_LIFT_BACKWARD && pad && pad->axisY() > PAD_DEADZONE * PAD_AXIS_FULL) liftRequested = 0.0f;   // stick back
       if (LIFT_MAX_CM > 0.0f) ikLiftStep(ikState, liftRequested, LIFT_MAX_CM, CONTROL_PERIOD_MS * 0.001f);
-      if (gPadSession && pad) padToCommand(pad->axisX(), pad->axisY(), vReq, kReq, vxFwdMax(), vxBackMax(), vxFwdMin());   // live stick
+      if (gPadSession && pad) {              // live stick
+        if (TURN_ON_SPOT) padToTurn(pad->axisX(), pad->axisY(), vReq, kReq, vxFwdMax(), vxBackMax(), vxFwdMin(), POLICY_SPIN_MIN, yawMaxNow);
+        else padToCommand(pad->axisX(), pad->axisY(), vReq, kReq, vxFwdMax(), vxBackMax(), vxFwdMin());
+      }
       if (vReq != cmdRequested || kReq != cmdRequestedK) {
         cmdRequested = vReq; cmdRequestedK = kReq;
         activeSerial->printf("CMD %.4f m/s kappa %+.2f 1/m (t %.1f s)\n", vReq, kReq, (now - gPhaseStart) / 1000.0f);
       }
-      if (fabsf(vReq) < CMD_DEADZONE) {
+      const bool spin = TURN_ON_SPOT && fabsf(vReq) < CMD_DEADZONE && fabsf(kReq) >= 0.9f * POLICY_SPIN_MIN;
+      const bool stand = fabsf(vReq) < CMD_DEADZONE && !spin;
+      if (stand) {
         if (!gStanding) {                    // policy pose -> default stance
           gStanding = true;
           gStandStart = now;
@@ -1597,7 +1687,7 @@ void loop() {
         stanceDeg(stance);                   // follows the body height, also while standing
         for (int i = 0; i < WALKING_DOF; i++)
           setServoRaw(SERVO_MAP[i], standFrom[i] + (stance[i] - standFrom[i]) * sm);
-        if (fabsf(vReq) < CMD_DEADZONE || frac < 1.0f) return;   // stay until the stance is reached
+        if (stand || frac < 1.0f) return;   // stay until the stance is reached
         // Resume walking from the stance exactly like a sim episode start: the current heading
         // becomes the new reference (like psi_ref = 0 at an episode start).
         gStanding = false;
@@ -1610,6 +1700,14 @@ void loop() {
       float kap = kReq < -CMD_CURV_MAX ? -CMD_CURV_MAX : (kReq > CMD_CURV_MAX ? CMD_CURV_MAX : kReq);
       if (cmdNow[0] < 0 && !CMD_CURV_BACK) kap = 0.0f;   // backward curves not trained yet
       cmdNow[1] = kap * cmdNow[0];                     // yaw rate [rad/s]
+      if (TURN_ON_SPOT) {
+        if (spin) cmdNow[0] = 0.0f;
+        const float lim = yawMaxNow(cmdNow[0]), w = spin ? kReq : kReq * cmdNow[0];
+        cmdNow[1] = w < -lim ? -lim : (w > lim ? lim : w);
+      }
+
+      const unsigned long tStep = micros();
+      timing.period.add((uint32_t)(stepDt * 1e6f + 0.5f));
 
       // 1) Build observation from IMU + SimActuator + last action + command
       float obs[POLICY_OBS_SIZE];
@@ -1617,7 +1715,9 @@ void loop() {
 
       // 2) Run policy inference
       float action[PC_ACT];
+      const unsigned long tNet = micros();
       policyInference(obs, action);
+      timing.net.add(micros() - tNet);
 
       // 2b) EMA smoothing on actions
       for (int i = 0; i < PC_ACT; i++)
@@ -1649,6 +1749,8 @@ void loop() {
         imuToMujoco(qNow, wbNow);
         yawRefLimit(yawRef, qNow, YAW_REF_MAX_ERR_DEG * DEG2RAD);
       }
+
+      timing.step.add(micros() - tStep);
 
       // 6) Full telemetry every step when streaming (~50Hz)
       // Format: "T <ms> q <4> g <2> jp <8> jv <8> la <8> a <8> cmd <1>\n"

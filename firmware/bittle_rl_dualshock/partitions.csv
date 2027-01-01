@@ -1,0 +1,10 @@
+# Flash layout of both firmwares (Arduino takes this file instead of the "Partition Scheme" menu).
+# "No OTA (2MB APP/2MB SPIFFS)" with 256 kB of the file system for uploaded policies (policy_store.h).
+# NVS stays where it was: the servo calibration and the paired controller are kept.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000
+otadata,  data, ota,      0xe000,   0x2000
+app0,     app,  ota_0,    0x10000,  0x200000
+spiffs,   data, spiffs,   0x210000, 0x1A0000
+policy,   data, 0x40,     0x3B0000, 0x40000
+coredump, data, coredump, 0x3F0000, 0x10000
