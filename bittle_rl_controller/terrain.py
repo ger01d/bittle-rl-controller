@@ -124,6 +124,7 @@ class Terrain:
         self.grip = tuple(float(v) for v in cfg.get("grip") or ())
         if self.grip and not (len(self.grip) == 2 and 0 < self.grip[0] <= self.grip[1]):
             raise ValueError("terrain.grip: [min, max] > 0 or []")
+        self.grip_any = bool(cfg.get("grip_any", False))
         self.level_start, self.level_step = float(cfg.get("level_start", 0.3)), float(cfg.get("level_step", 0.1))
 
     def first_level(self, key):
@@ -153,8 +154,9 @@ class Terrain:
         rough = jp.minimum((level * LEVELS).astype(int), LEVELS - 1)
         slope = self.slope_max * jp.clip(level + jax.random.uniform(k[2], (), minval=-0.1, maxval=0.1), 0.0, 1.0)
         grip = jp.array(0.0)
-        if self.grip:                                      # more slippery with the level, never steeper than it can stand
-            grip = self.grip[1] - (self.grip[1] - self.grip[0]) * jp.maximum(level, 0.3) * jax.random.uniform(k[6], ())
+        if self.grip:                                      # more slippery with the level or any, never steeper than it can stand
+            harder = 1.0 if self.grip_any else jp.maximum(level, 0.3)
+            grip = self.grip[1] - (self.grip[1] - self.grip[0]) * harder * jax.random.uniform(k[6], ())
             slope = jp.minimum(slope, 0.6 * grip)
         turn = jax.random.uniform(k[7], (), minval=-jp.pi, maxval=jp.pi)
         at = jax.random.uniform(k[5], (2,)) * PATCH

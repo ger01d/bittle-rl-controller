@@ -1,0 +1,11 @@
+# bittle_calm_64 on floors of any grip, from wet (0.15) to rubber (1.3), new for every episode. The policy is not told the grip; it can
+# only notice that it turns too little or too much. At low grip 4 solver steps make the robot fall by mistake (0.15, flat ground: 112
+# falls in 240 s, with 8 steps or the original MuJoCo none), so this needs 8.
+extends: bittle_calm_64.yaml
+description: "bittle_calm_64_grip: like bittle_calm_64, floors from wet to rubber"
+terrain:
+  grip: [0.15, 1.3]
+  grip_any: true
+model:
+  solver_steps: 8
+  solver_ls_steps: 16

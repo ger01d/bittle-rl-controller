@@ -189,6 +189,7 @@ DEFAULTS = {
         "critic_ahead_cm": [],
         "grip": [],                    # [min, max] friction of paws and ground, new for every episode; [] = the model's.
                                        # Slopes stay below 0.6 * grip (tangent), where Bittle can still stand
+        "grip_any": False,             # true: any of these frictions on every ground. false: more slippery with the difficulty
     },
     "ppo": {
         "num_timesteps": 60_000_000,

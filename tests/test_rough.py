@@ -181,6 +181,17 @@ def test_no_slope_too_slippery_to_stand_on():
     assert np.degrees(np.arctan(float(g["slope"].max()))) == pytest.approx(20.0, abs=0.1)
 
 
+def test_any_grip_on_easy_ground_too():
+    """terrain.grip_any: the whole range at every difficulty; without it easy ground is never slippery."""
+    lo = {}
+    for any_ in (False, True):
+        t = Terrain(dict(config.DEFAULTS["terrain"], slope_max_deg=20.0, grip=[0.15, 1.3], grip_any=any_))
+        g = jax.vmap(lambda k: t.sample(k, jp.array(0.0)))(jax.random.split(jax.random.PRNGKey(2), 3000))
+        lo[any_] = float(g["grip"].min())
+        assert lo[any_] >= 0.15 and float(g["grip"].max()) <= 1.3 and float((g["slope"] / g["grip"]).max()) <= 0.6 + 1e-6
+    assert lo[False] > 0.9 and lo[True] < 0.17
+
+
 def test_changing_grip_servos_and_sensor(tmp_path):
     """The policy gets the disturbed tilt, the critic the true one; grip and servo strength change with the episode."""
     from brax.envs.wrappers import training
