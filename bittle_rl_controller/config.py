@@ -161,6 +161,10 @@ DEFAULTS = {
         "ik_paw_range_cm": 2.0,        # "paws": largest paw correction, both directions
         "ik_march": False,             # "paws": the basic gait only lifts the paws in turn, on the spot (as in Lee et al. 2020); the steps
                                        # forward and back come from the network alone
+        "ik_loop": False,              # "paws": the network shapes the loops and the step clock draws them: its forward outputs are the step
+                                       # lengths (+- ik_step_range_cm, < 0 = backward), 4 more outputs how far forward the loops lie (+-
+                                       # ik_paw_range_cm). The step lengths of the basic gait are not used. Up / down and timing as before
+        "ik_loop_rate_s": 0.5,         # time for a step length or position to move through its full range [s]: too slow to tremble forward
         "ik_step_range_cm": 0.0,       # "paws": range of the forward / backward outputs if it differs; 0 = ik_paw_range_cm
         "ik_paw_rate_s": 0.15,         # time for a paw correction to move through its full range [s]
         "ik_swing_h_cm": [1.5, 2.0],   # "paws": normal swing height front, rear (R2 still ends at the same height)

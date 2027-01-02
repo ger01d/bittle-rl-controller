@@ -97,18 +97,22 @@ def test_dead_time(tmp_path, name, steps, hold):
             np.testing.assert_allclose(s.pipeline_state.ctrl, targets[k - steps][np.array([0, 2, 6, 4, 1, 3, 7, 5])], atol=1e-6)
 
 
-def test_paw_mirror_maps(tmp_path):
+@pytest.mark.parametrize("loop", [False, True])
+def test_paw_mirror_maps(loop, tmp_path):
     from brax.mjx import pipeline
 
     from test_symmetry import _mirror_q_qd
-    maps = symmetry.paw_layout_maps(True, True)
-    o = np.random.default_rng(0).normal(size=(5, 40)).astype(np.float32)
-    a = np.random.default_rng(1).normal(size=(5, 12)).astype(np.float32)
+    n_act, n_obs = (17, 45) if loop else (12, 40)         # with model.ik_loop and ik_rhythm
+    maps = symmetry.paw_layout_maps(True, True, loop, loop)
+    o = np.random.default_rng(0).normal(size=(5, n_obs)).astype(np.float32)
+    a = np.random.default_rng(1).normal(size=(5, n_act)).astype(np.float32)
     np.testing.assert_allclose(symmetry.mirror_policy_obs(symmetry.mirror_policy_obs(o, maps), maps), o)
     np.testing.assert_allclose(symmetry.mirror_action(symmetry.mirror_action(a, maps), maps), a)
     cfg = _cfg("bittle_rough_50hz", battery_pos=[0.0056, 0.0, -0.015], paw_friction=1.0, floor_friction=1.0, cog_rand_mm=[0.0, 0.0])
     cfg["terrain"]["enabled"] = False
+    cfg["model"].update(ik_loop=loop, ik_rhythm=loop)
     ea, eb = (_env(tmp_path, cfg, cmd_schedule=[(0.0, 0.10, k)]) for k in (1.5, -1.5))
+    assert (ea.action_size, ea.observation_size["state"]) == (n_act, n_obs)
     sa = ea.reset(jax.random.PRNGKey(3))
     q, qd = _mirror_q_qd(sa.pipeline_state.q, sa.pipeline_state.qd, 7)
     info = dict(sa.info, ik_phase=jp.array(0.5), cmd=sa.info["cmd"] * jp.array([1.0, -1.0]))
@@ -117,7 +121,7 @@ def test_paw_mirror_maps(tmp_path):
     info["act_buf"] = sa.info["act_buf"][:, symmetry.JOINT_PERM]
     sb = sa.replace(pipeline_state=pipeline.init(eb.sys, q, qd), info=info)
     step_a, step_b = jax.jit(ea.step), jax.jit(eb.step)
-    for act in jax.random.uniform(jax.random.PRNGKey(4), (8, 12), minval=-0.6, maxval=0.6):
+    for act in jax.random.uniform(jax.random.PRNGKey(4), (8, n_act), minval=-0.6, maxval=0.6):
         sa, sb = step_a(sa, act), step_b(sb, symmetry.mirror_action(act, maps))
         np.testing.assert_allclose(symmetry.mirror_policy_obs(np.asarray(sa.obs["state"]), maps), sb.obs["state"], atol=2e-3)
 
@@ -591,3 +595,26 @@ def test_rocking_costs_without_r2(tmp_path):
     np.testing.assert_allclose(off[:, 0] - on[:, 0], fac * on[:, 1] * 0.02, atol=1e-5)
     assert on[:, 1].max() > 0.01
     np.testing.assert_allclose(run(fac, 1.75)[:, 0], run(0.0, 1.75)[:, 0], atol=1e-6)
+
+
+def test_loop_settings(tmp_path):
+    """model.ik_loop: with the step lengths of the basic gait as outputs it walks like the basic gait, with 0 it marches on the spot;
+    the last 4 outputs move the loops forward."""
+    cfg = _cfg("bittle_shape_64")
+    kw = dict(cmd_schedule=[(0.0, 0.10, 0.0)], ground=Terrain.make())
+    new = _env(tmp_path, cfg, **kw)
+    old = _env(tmp_path, {**cfg, "model": {**cfg["model"], "ik_loop": False, "ik_rhythm": False}}, **kw)
+
+    def walk(env, act, n=250):
+        def step(s, _):
+            s = env.step(s, act)
+            return s, (s.info["prev_targets"], s.pipeline_state.q[0], s.info["ik_params"], s.obs["state"])
+        return [np.asarray(v) for v in jax.jit(lambda s: jax.lax.scan(step, s, None, length=n))(env.reset(jax.random.PRNGKey(0)))[1]]
+    t0, x0, p0, _ = walk(old, jp.zeros(12))
+    length = float(p0[-1, 0])
+    t1, x1, _, o1 = walk(new, jp.zeros(17).at[:4].set(length / 4.0))
+    np.testing.assert_allclose(t1[100:], t0[100:], atol=1e-4)
+    assert x0[-1] > 0.3 and x1[-1] == pytest.approx(x0[-1], abs=0.05) and abs(walk(new, jp.zeros(17))[1][-1]) < 0.03
+    t2, _, _, o2 = walk(new, jp.zeros(17).at[:4].set(length / 4.0).at[13:].set(0.5))
+    np.testing.assert_allclose(o2[-1, 37:41], 0.5, atol=1e-6)
+    assert np.abs(o1[:, 37:41]).max() == 0.0 and np.abs(t2[100:] - t1[100:]).max() > 0.05

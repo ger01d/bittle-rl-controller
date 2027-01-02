@@ -185,6 +185,7 @@ class BittleEnv(Env):
                  cmd_p_spin: float = 0.0, cmd_spin_min: float = 0.2, fac_yaw_track_rel: float = 0.0, servo_error_deg: float = 0.0,
                  cog_rand_mm=(0.0, 0.0), control_hz: float = 50, act_delay_ms: float = None, ik_mode: str = "params", ik_rhythm: bool = False, ik_lag=0.25, ik_lag_gain=1.0, ik_average: bool = False,
                  ik_paw_range_cm: float = 2.0, ik_paw_rate_s: float = 0.15, ik_march: bool = False, ik_step_range_cm: float = 0.0,
+                 ik_loop: bool = False, ik_loop_rate_s: float = 0.5,
                  ik_swing_h_cm=(1.5, 2.0), ik_level: bool = False,
                  servo_strength_rand: float = 0.0, tilt_bias_deg: float = 0.0, tilt_noise_deg: float = 0.0,
                  gyro_noise: float = 0.0, terrain=None, ground=None, **reward):
@@ -334,6 +335,9 @@ class BittleEnv(Env):
             raise ValueError("model.ik_rhythm needs model.ik_mode 'paws'")
         self._paw_range, self._paw_rate_s = float(ik_paw_range_cm), float(ik_paw_rate_s)
         self._step_range, self._stride = float(ik_step_range_cm) or self._paw_range, 0.0 if ik_march else 1.0
+        self._loop, self._loop_rate_s = bool(ik_loop), float(ik_loop_rate_s)     # "paws": paw_x = the step lengths, paw_pos = where the loops lie
+        if self._loop and (not self._paw_mode or ik_march):
+            raise ValueError("model.ik_loop needs model.ik_mode 'paws' and no model.ik_march")
         self._swing_h = tuple(float(v) for v in ik_swing_h_cm)
         self._fac_paw_smooth, self._fac_height = _cfg["fac_paw_smooth"], _cfg["fac_body_height"]
         self._fac_jitter, self._fac_wobble = float(_cfg["fac_jitter"]), float(_cfg["fac_wobble"])
@@ -388,7 +392,7 @@ class BittleEnv(Env):
     # ------------------------------------------------------------------ sizes
     @property
     def observation_size(self) -> Dict[str, int]:
-        n_corr = 8 if self._paw_mode else self._ik_npar
+        n_corr = 8 + 4 * self._loop if self._paw_mode else self._ik_npar
         n_pol = 22 + n_corr + 2 + 4 + int(self._rhythm) + int(self._drop_on) + int(self._lift_on) + SIZE_CMD_OBS   # 39 / 40 / 41 (+ lean)
         # 82 (+ 2: centre of gravity, + 7: paw heights over the ground, slope, roughness, + 1: grip, + 1: servo strength,
         # + 4 per point of terrain.critic_ahead_cm)
@@ -398,7 +402,7 @@ class BittleEnv(Env):
 
     @property
     def action_size(self) -> int:
-        return ik_gait_gen.N_PAW_ACTIONS + self._rhythm if self._paw_mode else self._ik_npar + 4      # 12 | 13 (+ lean)
+        return ik_gait_gen.N_PAW_ACTIONS + self._rhythm + 4 * self._loop if self._paw_mode else self._ik_npar + 4      # 12 | 13 (+ lean)
 
     @property
     def backend(self) -> str:
@@ -611,7 +615,7 @@ class BittleEnv(Env):
         ik_info = {"ik_params": ik_gait_gen.initial_params(self._ik_npar), "ik_phase": jp.array(0.0),
                    "ik_dphi": jp.zeros(4), "ik_dir": jp.array(1.0)}
         if self._paw_mode:
-            ik_info.update(paw_x=jp.zeros(4), paw_up=jp.zeros(4))
+            ik_info.update(paw_x=jp.zeros(4), paw_up=jp.zeros(4), **({"paw_pos": jp.zeros(4)} if self._loop else {}))
         if self._average:
             ik_info["ik_output"] = jp.zeros(self.action_size)
         cmd_obs = self._lift_cmd(cmd, lift_info.get("lift"))
@@ -767,11 +771,17 @@ class BittleEnv(Env):
         ik_info = {"ik_params": params, "ik_phase": phase, "ik_dir": direction, "ik_dphi": dphi}
         if self._paw_mode:
             prev = {k: jp.where(first_step, 0.0, state.info[k]) for k in ("paw_x", "paw_up")}
-            corr = {"paw_x": ik_gait_gen.correction_step(prev["paw_x"], action[0:4], self._step_range, self.dt, self._paw_rate_s),
+            corr = {"paw_x": ik_gait_gen.correction_step(prev["paw_x"], action[0:4], self._step_range, self.dt,
+                                                         self._loop_rate_s if self._loop else self._paw_rate_s),
                     "paw_up": ik_gait_gen.correction_step(prev["paw_up"], action[4:8], self._paw_range, self.dt, self._paw_rate_s)}
             ik_info.update(corr)
+            loop, paw_x = params, corr["paw_x"]
+            if self._loop:
+                old = jp.where(first_step, 0.0, state.info["paw_pos"])
+                paw_x = ik_gait_gen.correction_step(old, action[-4:], self._paw_range, self.dt, self._loop_rate_s)
+                loop, ik_info["paw_pos"] = params.at[0:4].set(corr["paw_x"]), paw_x
             joint_angs = jp.deg2rad(ik_gait_gen.joint_deg(
-                phase, params, centre_x, centre_h, offsets, paw_x=corr["paw_x"], paw_up=corr["paw_up"],
+                phase, loop, centre_x, centre_h, offsets, paw_x=paw_x, paw_up=corr["paw_up"],
                 heights=ik_gait_gen.paw_mode_heights(params, self._swing_h, lift_cur, self._lift_max), stride=self._stride,
                 pitch=_pitch(state.pipeline_state.xquat[self._body_id]) if self._ik_level else None))
         else:
@@ -1004,7 +1014,8 @@ class BittleEnv(Env):
             corr = [ik_gait_gen.params_to_norm(ik_info["ik_params"])]
         return jp.concatenate([*corr, jp.array([jp.sin(ph), jp.cos(ph)]),
                                ik_info["ik_dphi"] / self._ik_dphi,
-                               *([ik_gait_gen.rhythm_obs(ik_info["ik_params"])] if self._rhythm else [])])
+                               *([ik_gait_gen.rhythm_obs(ik_info["ik_params"])] if self._rhythm else []),
+                               *([ik_info["paw_pos"] / self._paw_range] if self._loop else [])])
 
     def _get_obs(self, sim_state, joint_angs_norm, last_action, air_time=None, prev_paw_pos=None,
                  swing_ema=None, t_since=None, joint_amp=None, contact=None, joint_mean=None, cmd=None,
@@ -1124,7 +1135,7 @@ def make_env(cfg, xml_path=None, **overrides):
               ik_rhythm=mdl.get("ik_rhythm", False),
               ik_average=mdl.get("ik_average", False), ik_lag=mdl.get("ik_lag", 0.25), ik_lag_gain=mdl.get("ik_lag_gain", 1.0),
               ik_paw_range_cm=mdl.get("ik_paw_range_cm", 2.0), ik_paw_rate_s=mdl.get("ik_paw_rate_s", 0.15),
-              ik_march=mdl.get("ik_march", False), ik_step_range_cm=mdl.get("ik_step_range_cm", 0.0),
+              ik_march=mdl.get("ik_march", False), ik_loop=mdl.get("ik_loop", False), ik_loop_rate_s=mdl.get("ik_loop_rate_s", 0.5), ik_step_range_cm=mdl.get("ik_step_range_cm", 0.0),
               ik_swing_h_cm=mdl.get("ik_swing_h_cm", (1.5, 2.0)),
               ik_level=mdl.get("ik_level", False), servo_strength_rand=mdl.get("servo_strength_rand", 0.0),
               tilt_bias_deg=mdl.get("tilt_bias_deg", 0.0), tilt_noise_deg=mdl.get("tilt_noise_deg", 0.0),

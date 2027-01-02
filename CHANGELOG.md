@@ -33,7 +33,8 @@
 * **Floors of any grip** in the training: `terrain.grip_any` (`configs/bittle_calm_64_grip.yaml`, experiment). Slippery floors need
   `model.solver_steps: 8`: with 4, the fast simulation makes the robot fall by mistake.
 * **The network makes the steps itself** (experiment, `configs/bittle_loops_64.yaml`): with `model.ik_march` the basic gait only lifts the
-  paws on the spot, as ANYmal's. Simulation only, the firmware can't run it yet.
+  paws on the spot, as ANYmal's. It learned to tremble along at 8 Hz instead of walking. `configs/bittle_shape_64.yaml` (`model.ik_loop`):
+  the network shapes the loops and the rhythm, the step clock draws them. Simulation only, the firmware can't run either yet.
 * **Film of a training:** `python -m tools.film` draws the robots at several stages of a training, to the horizon.
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
