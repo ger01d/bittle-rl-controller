@@ -66,7 +66,7 @@ def layout_maps(n_params=9, drop=False, lift=False):
 def paw_layout_maps(drop=False, lift=False, rhythm=False, loop=False, clocks=False):
     """Mirror maps for model.ik_mode "paws": action [paw_x 4, paw_up 4, phase shifts 4],
     obs [head 22, paw_x 4, paw_up 4, phase sin / cos, shifts 4, (drop, lift), cmd 2]. rhythm (model.ik_rhythm): one more
-    action at the end and one more obs after the shifts, unchanged by the mirror. loop (model.ik_loop): then 4 more of both,
+    action at the end and one more obs after the shifts, unchanged by the mirror; model.ik_air_time has the same layout. loop (model.ik_loop): then 4 more of both,
     the positions of the loops, per leg. clocks (model.ik_leg_clocks): sin 4, cos 4 of every leg's phase instead of the shifts; the
     legs swap sides."""
     act_perm = np.concatenate([LEG_PERM, 4 + LEG_PERM, 8 + LEG_PERM, *([[12]] if rhythm else []),
@@ -83,7 +83,7 @@ def paw_layout_maps(drop=False, lift=False, rhythm=False, loop=False, clocks=Fal
 def env_maps(env):
     """The mirror maps of an env."""
     if env._paw_mode:
-        return paw_layout_maps(env._drop_on, env._lift_on, env._rhythm, env._loop, env._clocks > 0.0)
+        return paw_layout_maps(env._drop_on, env._lift_on, env._rhythm or env._air, env._loop, env._clocks > 0.0)
     return layout_maps(env._ik_npar, env._drop_on, env._lift_on)
 
 

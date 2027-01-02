@@ -29,7 +29,7 @@ def test_all_configs_build_and_make_an_env(path, tmp_path):
     xml = tmp_path / "bittle.xml"                                       # the robot model of this config, as train.py
     xml.write_text(physics.build_model_xml(cfg["model"], terrain=cfg["terrain"]["enabled"], walls=cfg["terrain"]["walls"]))
     env = make_env(cfg, xml_path=str(xml))
-    assert env.action_size == (12 + cfg["model"].get("ik_rhythm", False) + 4 * cfg["model"].get("ik_loop", False) if cfg["model"]["ik_mode"] == "paws" else 13 + cfg["model"].get("ik_lean", 0))   # + lean outputs, rhythm
+    assert env.action_size == (12 + cfg["model"].get("ik_rhythm", False) + cfg["model"].get("ik_air_time", False) + 4 * cfg["model"].get("ik_loop", False) if cfg["model"]["ik_mode"] == "paws" else 13 + cfg["model"].get("ik_lean", 0))   # + lean outputs, rhythm
 
 
 def test_unknown_key_rejected():
@@ -49,7 +49,7 @@ NEWER = {"reward": {"fac_jitter": 0.0, "fac_wobble": 0.0, "fac_paw_smooth": 1.0,
                      "yaw_track_rel": 0.0},
          "model": {"control_hz": 50, "timestep": 0.004, "friction_cone": "pyramidal", "solver_steps": 4, "solver_ls_steps": 8,
                    "impratio": 1.0, "contacts": "all", "act_delay_ms": None, "ik_mode": "params", "ik_rhythm": False, "ik_lag": 0.25, "ik_lag_gain": 1.0, "ik_average": False, "ik_paw_range_cm": 2.0,
-                   "ik_march": False, "ik_leg_clocks": 0.0, "ik_loop": False, "ik_loop_rate_s": 0.5, "ik_step_range_cm": 0.0, "ik_paw_rate_s": 0.15, "ik_swing_h_cm": [1.5, 2.0], "ik_level": False,
+                   "ik_march": False, "ik_leg_clocks": 0.0, "ik_air_time": False, "ik_loop": False, "ik_loop_rate_s": 0.5, "ik_step_range_cm": 0.0, "ik_paw_rate_s": 0.15, "ik_swing_h_cm": [1.5, 2.0], "ik_level": False,
                    "servo_strength_rand": 0.0, "tilt_bias_deg": 0.0, "tilt_noise_deg": 0.0, "gyro_noise": 0.0}}
 
 

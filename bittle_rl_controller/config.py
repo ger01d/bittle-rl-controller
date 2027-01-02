@@ -164,6 +164,8 @@ DEFAULTS = {
         "ik_leg_clocks": 0.0,          # > 0, "paws": every leg has its own clock (Lee et al. 2020) and runs up to this share faster or slower than
                                        # the gait: the timing outputs are speeds, the legs can drift apart as far as the network wants. The
                                        # observation has sin / cos of every leg's phase (8) instead of the shifts (4)
+        "ik_air_time": False,          # "paws": one more output, the share of the cycle a paw is in the air: 0.25 at 0, up to 0.5 (a trot needs
+                                       # about half), at least 0.2. The cycle gets longer with it, so the speed stays (ik_gait_gen.air_time)
         "ik_loop": False,              # "paws": the network shapes the loops and the step clock draws them: its forward outputs are the step
                                        # lengths (+- ik_step_range_cm, < 0 = backward), 4 more outputs how far forward the loops lie (+-
                                        # ik_paw_range_cm). The step lengths of the basic gait are not used. Up / down and timing as before

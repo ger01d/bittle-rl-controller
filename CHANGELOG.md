@@ -40,6 +40,9 @@
   ANYmal's: the basic gait of `bittle_calm_64`, but each leg runs up to 50 % faster or slower, so the network finds the footfall order
   itself. 44 inputs, 12 outputs, firmware `IK_LEG_CLOCKS`. An alternative to `bittle_calm_64`, not its successor: more natural,
   weaker on stairs and with a bad motion sensor. Checked in simulation and on an emulated ESP32, **not yet on a robot**.
+* **Faster, and time in the air** (experiments): `configs/bittle_clocks_64_fast.yaml` trains up to 0.30 m/s; `configs/bittle_clocks_64_air.yaml`
+  (`model.ik_air_time`) has one more output, how long the paws are in the air (0.2 .. 0.5 of the cycle), so that the network can also trot.
+  Simulation only, the firmware can't run `ik_air_time` yet.
 * **Film of a training:** `python -m tools.film` draws the robots at several stages of a training, to the horizon.
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of

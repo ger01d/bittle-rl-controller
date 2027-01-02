@@ -97,21 +97,21 @@ def test_dead_time(tmp_path, name, steps, hold):
             np.testing.assert_allclose(s.pipeline_state.ctrl, targets[k - steps][np.array([0, 2, 6, 4, 1, 3, 7, 5])], atol=1e-6)
 
 
-@pytest.mark.parametrize("kind", ["", "loop", "clocks"])
+@pytest.mark.parametrize("kind", ["", "loop", "clocks", "air"])
 def test_paw_mirror_maps(kind, tmp_path):
     from brax.mjx import pipeline
 
     from test_symmetry import _mirror_q_qd
-    loop, clocks = kind == "loop", kind == "clocks"
-    n_act, n_obs = {"": (12, 40), "loop": (17, 45), "clocks": (12, 44)}[kind]         # loop: with model.ik_rhythm
-    maps = symmetry.paw_layout_maps(True, True, loop, loop, clocks)
+    loop, clocks = kind == "loop", kind in ("clocks", "air")
+    n_act, n_obs = {"": (12, 40), "loop": (17, 45), "clocks": (12, 44), "air": (13, 45)}[kind]         # loop: with model.ik_rhythm
+    maps = symmetry.paw_layout_maps(True, True, loop or kind == "air", loop, clocks)
     o = np.random.default_rng(0).normal(size=(5, n_obs)).astype(np.float32)
     a = np.random.default_rng(1).normal(size=(5, n_act)).astype(np.float32)
     np.testing.assert_allclose(symmetry.mirror_policy_obs(symmetry.mirror_policy_obs(o, maps), maps), o)
     np.testing.assert_allclose(symmetry.mirror_action(symmetry.mirror_action(a, maps), maps), a)
     cfg = _cfg("bittle_rough_50hz", battery_pos=[0.0056, 0.0, -0.015], paw_friction=1.0, floor_friction=1.0, cog_rand_mm=[0.0, 0.0])
     cfg["terrain"]["enabled"] = False
-    cfg["model"].update(ik_loop=loop, ik_rhythm=loop, ik_leg_clocks=0.5 * clocks, solver_steps=20, solver_ls_steps=30)      # the same contacts on both sides
+    cfg["model"].update(ik_loop=loop, ik_rhythm=loop, ik_leg_clocks=0.5 * clocks, ik_air_time=kind == "air", solver_steps=20, solver_ls_steps=30)      # the same contacts on both sides
     ea, eb = (_env(tmp_path, cfg, cmd_schedule=[(0.0, 0.10, k)]) for k in (1.5, -1.5))
     assert (ea.action_size, ea.observation_size["state"]) == (n_act, n_obs)
     sa = ea.reset(jax.random.PRNGKey(3))
@@ -639,3 +639,26 @@ def test_leg_clocks(tmp_path):
     rel = turns * T[21:, None] / float(new.dt)
     np.testing.assert_allclose(rel[:, 1], 1.0 + cfg["model"]["ik_leg_clocks"], atol=0.02)
     np.testing.assert_allclose(rel[:, [0, 2, 3]], 1.0, atol=0.02)
+
+
+def test_air_time(tmp_path):
+    """model.ik_air_time: 0 walks like the basic gait, 1 gives half of a 1.5 times longer cycle in the air at about the same speed."""
+    cfg = _cfg("bittle_clocks_64_air")
+    kw = dict(cmd_schedule=[(0.0, 0.20, 0.0)], ground=Terrain.make())
+    new = _env(tmp_path, cfg, **kw)
+    old = _env(tmp_path, {**cfg, "model": {**cfg["model"], "ik_air_time": False}}, **kw)
+    assert (new.action_size, new.observation_size["state"]) == (13, 45)
+
+    def walk(env, act, n=250):
+        def step(s, _):
+            s = env.step(s, act)
+            return s, (s.pipeline_state.q, s.info["ik_params"], s.obs["state"])
+        return [np.asarray(v) for v in jax.jit(lambda s: jax.lax.scan(step, s, None, length=n))(env.reset(jax.random.PRNGKey(0)))[1]]
+    q0, p0, o0 = walk(old, jp.zeros(12))
+    q1, p1, o1 = walk(new, jp.zeros(13))
+    np.testing.assert_allclose(q1, q0, atol=1e-5)
+    np.testing.assert_allclose(np.delete(o1, 40, axis=1), o0, atol=1e-5)
+    _, p2, o2 = walk(new, jp.zeros(13).at[12].set(1.0))
+    assert p2[-1, 7] == pytest.approx(0.5) and p2[-1, 6] == pytest.approx(1.5 * p1[-1, 6], rel=1e-3) and o2[-1, 40] == pytest.approx(1.0)
+    assert np.abs(np.diff(p2[:, 7])).max() <= 0.3 * float(new.dt) + 1e-6
+    np.testing.assert_allclose(p2[-1, :4], p1[-1, :4], atol=1e-5)

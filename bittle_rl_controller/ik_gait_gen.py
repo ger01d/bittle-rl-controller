@@ -325,6 +325,23 @@ def rhythm_obs(params):
     return 2.0 * (params[6:7] - T_MIN) / (T_MAX - T_MIN) - 1.0
 
 
+AIR_RANGE = 0.25                         # model.ik_air_time: swing fraction S_FF + 0.25 a, within S_MIN .. S_MAX
+
+
+def air_time(params, a, s_prev, dt):
+    """model.ik_air_time: one more output sets the swing fraction of all legs (rate-limited as in rate_limit). The planted paws then have
+    less of the cycle for the same way, so the cycle gets longer by as much: the speed stays (k_speed)."""
+    target = jp.clip(S_FF + AIR_RANGE * jp.clip(a, -1.0, 1.0), S_MIN, S_MAX)
+    step = (S_MAX - S_MIN) * dt / PATTERN_RATE_S
+    s = s_prev + jp.clip(target - s_prev, -step, step)
+    return params.at[6].set(jp.clip(params[6] * (1.0 - S_FF) / (1.0 - s), T_MIN, T_MAX)).at[7].set(target)
+
+
+def air_obs(params):
+    """What the policy sees of it: the applied swing fraction, S_MIN .. S_MAX -> -1 .. 1."""
+    return 2.0 * (params[7:8] - S_MIN) / (S_MAX - S_MIN) - 1.0
+
+
 def params_ff_residual(v_cmd, yaw_cmd, a, drop=None, s_min=S_MIN):
     """Feed-forward + policy correction a in [-1, 1]^n: L, H, s, lam, lean additive (* RESIDUAL, lean * its max),
     T relative (T_ff * (1 + 0.3 a)), clipped to PARAM_LO .. PARAM_HI. s_min: lowest swing fraction

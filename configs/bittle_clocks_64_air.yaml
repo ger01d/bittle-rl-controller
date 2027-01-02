@@ -1,0 +1,6 @@
+# Experiment: bittle_clocks_64_fast, and the network also chooses how long the paws are in the air (0.2 .. 0.5 of the cycle, the basic gait
+# has 0.25). With own clocks it can now walk or trot. At 0.30 m/s half of the cycle in the air needs a third of the servo speed.
+extends: bittle_clocks_64_fast.yaml
+description: "bittle_clocks_64_air: every leg with its own clock, time in the air chosen by the network, up to 0.30 m/s"
+model:
+  ik_air_time: true
