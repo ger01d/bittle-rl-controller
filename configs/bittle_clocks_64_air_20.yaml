@@ -1,0 +1,6 @@
+# Experiment: bittle_clocks_64 (up to 0.20 m/s), and the network also chooses how long the paws are in the air. bittle_clocks_64_air, with up
+# to 0.30 m/s, was the best in fast curves, but weak on cables, paving and steps.
+extends: bittle_clocks_64.yaml
+description: "bittle_clocks_64_air_20: every leg with its own clock, time in the air chosen by the network, up to 0.20 m/s"
+model:
+  ik_air_time: true
