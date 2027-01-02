@@ -161,6 +161,9 @@ DEFAULTS = {
         "ik_paw_range_cm": 2.0,        # "paws": largest paw correction, both directions
         "ik_march": False,             # "paws": the basic gait only lifts the paws in turn, on the spot (as in Lee et al. 2020); the steps
                                        # forward and back come from the network alone
+        "ik_leg_clocks": 0.0,          # > 0, "paws": every leg has its own clock (Lee et al. 2020) and runs up to this share faster or slower than
+                                       # the gait: the timing outputs are speeds, the legs can drift apart as far as the network wants. The
+                                       # observation has sin / cos of every leg's phase (8) instead of the shifts (4)
         "ik_loop": False,              # "paws": the network shapes the loops and the step clock draws them: its forward outputs are the step
                                        # lengths (+- ik_step_range_cm, < 0 = backward), 4 more outputs how far forward the loops lie (+-
                                        # ik_paw_range_cm). The step lengths of the basic gait are not used. Up / down and timing as before

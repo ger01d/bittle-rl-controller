@@ -1,0 +1,6 @@
+# Experiment: bittle_calm_64 closer to ANYmal (Lee et al. 2020): the complete basic gait, +-2 cm per paw as before, and a clock of its own
+# for every leg, up to half as fast again or half as slow. The legs can find any footfall order and rhythm.
+extends: bittle_calm_64.yaml
+description: "bittle_clocks_64: basic gait, small corrections, every leg with its own clock"
+model:
+  ik_leg_clocks: 0.5
