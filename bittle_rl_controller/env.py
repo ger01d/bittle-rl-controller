@@ -31,7 +31,7 @@ from brax.mjx import pipeline
 from . import ik_gait_gen
 from .config import DEFAULTS
 from .physics import JOINT_NAMES, whole_robot_shift
-from .terrain import Terrain
+from .terrain import PAW_R, Terrain
 
 MODEL_XML = os.path.join(os.path.dirname(__file__), "model", "bittle.xml")
 
@@ -379,6 +379,7 @@ class BittleEnv(Env):
         planes = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ("ground_LF", "ground_RF", "ground_LB", "ground_RB", "floor")]
         walls = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, n) for n in ("wall_LF", "wall_RF", "wall_LB", "wall_RB")]
         self._terrain = Terrain(terrain) if terrain and terrain.get("enabled") else None
+        self._fac_clear = float(_cfg["fac_clearance"]) if self._paw_mode and self._terrain is not None else 0.0
         if (self._terrain is None) != (planes[0] < 0):
             raise ValueError("terrain.enabled and the robot model (physics.build_model_xml(terrain=...)) do not match")
         if (self._terrain is not None and self._terrain.walls) != (walls[0] >= 0):
@@ -925,6 +926,12 @@ class BittleEnv(Env):
 
         penalty_height = self._fac_height * jp.square(jp.mean(corr["paw_up"])) if self._paw_mode else 0.0
 
+        penalty_clear = 0.0
+        if self._fac_clear > 0.0:
+            swing = (jp.mod(phase + offsets, 1.0) <= params[7]).astype(jp.float32)
+            low = self._too_low(sim_state, ground, jp.sign(target_vx))
+            penalty_clear = self._fac_clear * jp.sum(swing * low) / jp.maximum(jp.sum(swing), 1.0)
+
         reward_raw = (reward_vel
                       + reward_yaw_track
                       - penalty_ik_smooth
@@ -933,6 +940,7 @@ class BittleEnv(Env):
                       - penalty_wobble
                       - penalty_heading
                       - penalty_height
+                      - penalty_clear
                       - penalty_orientation)
         fallen = up_vec[2] < self._fallen_up_threshold
         if ground is not None:             # for the next episode's difficulty: way along the command, commanded way
@@ -1102,6 +1110,17 @@ class BittleEnv(Env):
             *([(real["strength"][None] - 1.0) / self._strength_rand] if self._strength_rand > 0.0 else []),   # 1
         ])
         return {"state": policy_obs, "privileged_state": privileged_obs}
+
+    def _too_low(self, sim_state, ground, direction):
+        """Per paw: how far it is below the highest ground up to 3 cm ahead of it in the walking direction (0 on the spot: below
+        it only), 0 .. 1 = 1 cm or more. Measured from the smooth ground, so that a slope does not count."""
+        paws = sim_state.site_xpos[self._paw_site_ids]
+        x = sim_state.xmat[self._body_id].reshape(3, 3)[:2, 0]
+        x = x / jp.maximum(jp.linalg.norm(x), 1e-6)
+        points = paws[:, None, :2] + direction * jp.array([0.0, 0.015, 0.03])[None, :, None] * x
+        rough = jax.vmap(jax.vmap(lambda p: self._terrain.paw(ground, p) - self._terrain.smooth(ground, p)))(points)
+        above = jp.maximum(self._terrain.paw_height(ground, paws) - PAW_R, 0.0)        # of the ground right below; not for a paw pressed into it
+        return jp.clip((jp.max(rough, axis=1) - rough[:, 0] - above) / 0.01, 0.0, 1.0)
 
     def _ground_ahead(self, sim_state, ground):
         """How much higher the ground is at the points terrain.critic_ahead_cm in front of (< 0: behind) each paw than

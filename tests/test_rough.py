@@ -662,3 +662,27 @@ def test_air_time(tmp_path):
     assert p2[-1, 7] == pytest.approx(0.5) and p2[-1, 6] == pytest.approx(1.5 * p1[-1, 6], rel=1e-3) and o2[-1, 40] == pytest.approx(1.0)
     assert np.abs(np.diff(p2[:, 7])).max() <= 0.3 * float(new.dt) + 1e-6
     np.testing.assert_allclose(p2[-1, :4], p1[-1, :4], atol=1e-5)
+
+
+def test_clearance(tmp_path):
+    """reward.fac_clearance: an edge 2 cm ahead of the front paws counts when walking towards it, not when walking away; smooth slopes
+    never do, and with the factor only the reward changes."""
+    cfg = _cfg("bittle_clocks_64_clear")
+    env = _env(tmp_path, cfg, cmd_schedule=[(0.0, 0.10, 0.0)], ground=Terrain.make(slope=0.2, hill_at=(0.5, 1.5)))
+    s = env.reset(jax.random.PRNGKey(0))
+    assert float(jp.abs(env._too_low(s.pipeline_state, env._ground, 1.0)).max()) < 1e-6
+    flat = _env(tmp_path, cfg, cmd_schedule=[(0.0, 0.10, 0.0)], ground=Terrain.make())
+    s = flat.reset(jax.random.PRNGKey(0))
+    front = float(s.pipeline_state.site_xpos[flat._paw_site_ids][:2, 0].max())
+    flat._terrain.paw = lambda g, p: 0.02 * (p[0] > front + 0.01)
+    np.testing.assert_allclose(flat._too_low(s.pipeline_state, flat._ground, 1.0), [1, 1, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(flat._too_low(s.pipeline_state, flat._ground, -1.0), 0.0, atol=1e-6)
+
+    def walk(fac):
+        e = _env(tmp_path, {**cfg, "reward": {**cfg["reward"], "fac_clearance": fac}}, cmd_schedule=[(0.0, 0.10, 0.0)],
+                 ground=Terrain.make(rough=1.0, patch=9))
+        step = lambda s, _: (lambda n: (n, (n.reward, n.pipeline_state.q)))(e.step(s, jp.zeros(12)))
+        return [np.asarray(v) for v in jax.jit(lambda s: jax.lax.scan(step, s, None, length=150))(e.reset(jax.random.PRNGKey(0)))[1]]
+    (r0, q0), (r1, q1) = walk(0.0), walk(20.0)
+    np.testing.assert_allclose(q1, q0, atol=1e-6)
+    assert (r1 <= r0 + 1e-6).all() and (r0 - r1).max() > 0.05 and (r0 - r1).max() <= 20.0 * 0.02 + 1e-6

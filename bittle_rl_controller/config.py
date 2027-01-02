@@ -41,6 +41,8 @@ DEFAULTS = {
         "fac_body_height": 0.0,        # "paws": mean of the four paw heights squared [1/cm^2]: walking lower (or higher)
                                        # than normal costs, a single short leg hardly does. Without it the policy ducks
                                        # by 1.2 cm everywhere
+        "fac_clearance": 0.0,          # "paws" on terrain: paws that swing lower than the edges or bumps just ahead of them (Lee et al. 2020);
+                                       # mean over the swinging paws, 1 = at least 1 cm too low. Flat ground and smooth slopes cost nothing
         "fac_paw_smooth": 1.0,         # the same for the paw corrections (model.ik_mode "paws")
         # Termination
         "fallen_up_threshold": 0.0,    # body up-vector z below this = fallen

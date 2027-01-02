@@ -1,0 +1,6 @@
+# Experiment: bittle_clocks_64 with ANYmal's rule that a swinging paw is higher than the ground around it (Lee et al. 2020, foot clearance).
+# bittle_clocks_64 costs 0.5 with it on average, 1.0 on stairs (speed reward: 2.6).
+extends: bittle_clocks_64.yaml
+description: "bittle_clocks_64_clear: every leg with its own clock, swinging paws higher than the edges ahead"
+reward:
+  fac_clearance: 20.0

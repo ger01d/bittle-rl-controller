@@ -46,6 +46,8 @@
   seed 2 0): up to 0.30 m/s 4 and 3, with time in the air 0 and 2, the same up to 0.20 m/s (`bittle_clocks_64_air_20.yaml`) 0 and 0. Good in
   fast curves, but none climbs well; the networks choose 0.20 .. 0.25, hardly ever more. Above about 0.25 m/s all of them, and `bittle_calm_64`,
   come close to a trot anyway.
+* **Swinging paws higher than the edges ahead** (`reward.fac_clearance`, experiment `configs/bittle_clocks_64_clear.yaml`), as in ANYmal's
+  training. Only a rule for the training: same network and firmware as `bittle_clocks_64`.
 * **Film of a training:** `python -m tools.film` draws the robots at several stages of a training, to the horizon.
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
