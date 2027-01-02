@@ -262,6 +262,30 @@ POLICY=bittle_calm_64 firmware/flash_dualshock.sh PORT                 # once ov
 
 Slow tight curves on paving without R2 are the weak spot: 3 of 6 fell (5 cm/s, 57°/s).
 
+### Every leg with its own clock: `bittle_clocks_64`
+
+`pretrained/bittle_clocks_64` (`configs/bittle_clocks_64.yaml`, seed 1) is an alternative to `bittle_calm_64`, closer to ANYmal (Lee et al.
+2020): the same basic gait, paw corrections, stick and R2, but every leg has its own clock and runs up to 50 % faster or slower
+(`model.ik_leg_clocks`). The network finds the footfall order itself; with R2 it goes about halfway to a trot. **Not yet tested on a robot.**
+
+```bash
+POLICY=bittle_clocks_64 firmware/flash_dualshock.sh PORT               # once over USB
+```
+
+* **Its own firmware** (`IK_LEG_CLOCKS`, 44 inputs): policies of the other kinds are refused on upload, and the other firmwares refuse this one.
+  Back to `bittle_calm_64`: flash that one again.
+* **Weaker than `bittle_calm_64`** with a tilted, noisy motion sensor, on stairs, and for fast turns on uneven paving without R2. Test
+  `bittle_calm_64` on the robot first.
+* Seed 2 of the same training never finished the track (0 of 12).
+
+| Simulation, 6 m track with R2 and the 75° limit, finished (fell) | `bittle_clocks_64` | `bittle_calm_64` |
+|---|---|---|
+| normal | 10 of 12 (0) | 11 of 12 (0) |
+| servos after 20 / 30 ms instead of 8 | 3 (0) / 5 (1) of 6 | 4 (0) / 6 (0) of 6 |
+| tilt wrong by up to 1.5°, noisy sensor | 3 of 6 (0) | 6 of 6 (0) |
+| the same and servos after 14 ms | 2 of 6 (0) | 5 of 6 (0) |
+| on the spot 69°/s, flat / bumps / paving (7 s each) | 16 of 18 (2) | 18 of 18 (0) |
+
 ### Upload a policy without flashing
 
 Works with both firmwares, over Bluetooth or USB. Flash the firmware once over USB (it also sets up the flash area for
