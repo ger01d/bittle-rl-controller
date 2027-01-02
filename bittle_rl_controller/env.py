@@ -795,7 +795,10 @@ class BittleEnv(Env):
         # smoothness of the applied parameters and shifts (normalised to their ranges)
         penalty_ik_smooth = self._fac_ik_smooth * jp.sum(jp.square(
             ik_gait_gen.params_to_norm(params) - ik_gait_gen.params_to_norm(params_prev)))
-        penalty_ik_smooth += self._fac_ik_smooth * jp.sum(jp.square((dphi - dphi_prev) / self._ik_dphi))
+        d_shift = dphi - dphi_prev
+        if self._clocks:                   # the short way round
+            d_shift = jp.mod(d_shift + 0.5, 1.0) - 0.5
+        penalty_ik_smooth += self._fac_ik_smooth * jp.sum(jp.square(d_shift / self._ik_dphi))
         if self._paw_mode:
             penalty_ik_smooth += self._fac_paw_smooth * sum(
                 jp.sum(jp.square((corr[k] - prev[k]) / r)) for k, r in (("paw_x", self._step_range), ("paw_up", self._paw_range)))

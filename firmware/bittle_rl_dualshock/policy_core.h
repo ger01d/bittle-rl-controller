@@ -44,7 +44,13 @@
 #if !defined(IK_PAW_RANGE_CM) || !defined(IK_PAW_RATE_S) || !defined(IK_SWING_H_FRONT) || !defined(IK_SWING_H_REAR)
 #error "IK_PAWS needs IK_PAW_RANGE_CM, IK_PAW_RATE_S, IK_SWING_H_FRONT and IK_SWING_H_REAR"
 #endif
-#ifdef IK_RHYTHM                  // model.ik_rhythm: one more output (the rhythm of all legs), the applied cycle time at obs [36]
+#ifdef IK_LEG_CLOCKS              // model.ik_leg_clocks: every leg has its own clock, up to this share faster or slower than the gait; the
+#ifdef IK_RHYTHM                  // phase outputs are their speeds. Obs [32:36] sin, [36:40] cos of every leg's phase instead of the shifts
+#error "IK_LEG_CLOCKS with IK_RHYTHM is not implemented"
+#endif
+#define PC_OBS 44
+#define PC_NOUT 12
+#elif defined(IK_RHYTHM)          // model.ik_rhythm: one more output (the rhythm of all legs), the applied cycle time at obs [36]
 #define PC_OBS 41
 #define PC_NOUT 13
 #else
@@ -399,7 +405,7 @@ struct IkState {
   float cx[4], ch[4];      // stance centre per leg (paw x, height relative to the joint) [cm]
   float drop;              // applied body drop below the default stance [cm] (0 without IK_DROP_MAX_CM)
   float lift;              // applied lift of the swinging paws [cm] (0 without IK_LIFT_MAX_CM)
-  float dphi[4];           // applied per-leg phase shifts [cycles] (ik_phase_shift; 0 otherwise)
+  float dphi[4];           // applied per-leg phase shifts [cycles] (ik_phase_shift; 0 otherwise); IK_LEG_CLOCKS: -0.5 .. 0.5, any
 #ifdef IK_PAWS
   float pawX[4], pawUp[4]; // applied paw corrections [cm]: forward, up (leg shorter), in the air and on the ground
 #endif
@@ -549,6 +555,17 @@ inline float ikSwingHeight(const IkState &s, int k) {
   return h > IK_LIFT_H_REAR_MAX ? IK_LIFT_H_REAR_MAX : h;
 }
 #endif
+// Phase of every leg against the gait [cycles]: footfall order (ik_gait_gen.gait_offsets) + its own shift.
+inline void ikLegOffsets(const IkState &s, float off[4]) {
+  float dc = s.dir < -1 ? -1 : (s.dir > 1 ? 1 : s.dir);
+#ifdef IK_GAIT_FAMILY
+  float lag = s.params[8] + 0.5f * (1.0f - dc) * (1.0f - 2.0f * s.params[8]);   // rear_lag(dir, lam)
+  off[0] = 0.5f; off[1] = 0.0f; off[2] = 0.5f + lag; off[3] = lag;
+#else
+  off[0] = 0.5f; off[1] = 0.0f; off[2] = 0.5f + 0.25f * dc; off[3] = 0.5f - 0.25f * dc;   // walk_offsets(dir)
+#endif
+  for (int k = 0; k < 4; k++) off[k] += s.dphi[k];
+}
 // One control step (env.step, action_space "ik"): policy outputs a (tanh, 7 [+ 4 phase shifts if
 // dphiMax > 0]) + command the policy saw -> rate-limited params -> phase / direction [-> shifts]
 // -> foot path -> IK. Output: joint-space action (target - default) / range, unclipped
@@ -619,22 +636,25 @@ inline void ikStep(IkState &s, const PolicyCfg &p, const float *a, const float c
   dTarget = dTarget < -1 ? -1 : (dTarget > 1 ? 1 : dTarget);
   float dStep = 2.0f * dt / IK_DIR_RATE_S, dd = dTarget - s.dir;
   s.dir += dd > dStep ? dStep : (dd < -dStep ? -dStep : dd);
-  float dc = s.dir < -1 ? -1 : (s.dir > 1 ? 1 : s.dir);
-#ifdef IK_GAIT_FAMILY
-  float lag = s.params[8] + 0.5f * (1.0f - dc) * (1.0f - 2.0f * s.params[8]);   // rear_lag(dir, lam)
-  float off[4] = {0.5f, 0.0f, 0.5f + lag, lag};                                  // gait_offsets
+#ifdef IK_LEG_CLOCKS
+  (void)dphiMax; (void)dphiRateS;
+  for (int k = 0; k < 4; k++) {            // a clock per leg: faster or slower than the gait
+    float ak = a[IK_SHIFT_AT + k] < -1 ? -1 : (a[IK_SHIFT_AT + k] > 1 ? 1 : a[IK_SHIFT_AT + k]);
+    float d = s.dphi[k] + IK_LEG_CLOCKS * ak * dt / s.params[6] + 0.5f;
+    s.dphi[k] = d - floorf(d) - 0.5f;
+  }
 #else
-  float off[4] = {0.5f, 0.0f, 0.5f + 0.25f * dc, 0.5f - 0.25f * dc};   // walk_offsets(dir)
-#endif
   if (dphiMax > 0) {                       // per-leg phase shift: env residual_step + offsets
     float stepPh = 2.0f * dphiMax * dt / dphiRateS;
     for (int k = 0; k < 4; k++) {
       float ak = a[IK_SHIFT_AT + k] < -1 ? -1 : (a[IK_SHIFT_AT + k] > 1 ? 1 : a[IK_SHIFT_AT + k]);
       float d = ak * dphiMax - s.dphi[k];
       s.dphi[k] += d > stepPh ? stepPh : (d < -stepPh ? -stepPh : d);
-      off[k] += s.dphi[k];
     }
   }
+#endif
+  float off[4];
+  ikLegOffsets(s, off);
   for (int k = 0; k < 4; k++) {
     float lon, ver;
 #ifdef IK_GAIT_FAMILY
@@ -682,7 +702,15 @@ inline void buildObsCoreIk(const PolicyCfg &p, const float qMj[4], const float y
   obs[ph] = sinf(2.0f * IK_PI * s.phase);
   obs[ph + 1] = cosf(2.0f * IK_PI * s.phase);
   int c = ph + 2;
+#ifdef IK_LEG_CLOCKS
+  (void)dphiMax;
+  float off[4];
+  ikLegOffsets(s, off);
+  for (int k = 0; k < 4; k++) { float q = 2.0f * IK_PI * (s.phase + off[k]); obs[c + k] = sinf(q); obs[c + 4 + k] = cosf(q); }
+  c += 8;
+#else
   if (dphiMax > 0) { for (int k = 0; k < 4; k++) obs[ph + 2 + k] = s.dphi[k] / dphiMax; c = ph + 6; }
+#endif
 #ifdef IK_RHYTHM
   obs[c++] = 2.0f * (s.params[6] - IK_LO[6]) / (IK_HI[6] - IK_LO[6]) - 1.0f;
 #endif

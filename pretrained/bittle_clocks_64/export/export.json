@@ -1,0 +1,191 @@
+{
+  "policy_name": "bittle_clocks_64",
+  "bin_bytes": 17592,
+  "bin_crc32": "9c065199",
+  "mlp_max_abs_err_vs_jax": 2.0613558382454045e-07,
+  "constants": {
+    "default_angles_deg": [
+      51.0,
+      -5.0,
+      51.0,
+      -5.0,
+      72.0,
+      3.0,
+      72.0,
+      3.0
+    ],
+    "joint_range_deg": [
+      40.0,
+      20.0,
+      40.0,
+      20.0,
+      40.0,
+      50.0,
+      40.0,
+      50.0
+    ],
+    "joint_min_deg": [
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0,
+      -110.0
+    ],
+    "joint_max_deg": [
+      75.0,
+      110.0,
+      75.0,
+      110.0,
+      110.0,
+      110.0,
+      110.0,
+      110.0
+    ],
+    "bound_ang_deg": 110.0,
+    "ang_factor": 0.1,
+    "joint_vel_max": 10.0,
+    "sim_kp": 0.661,
+    "sim_forcerange": 0.3,
+    "sim_damping": 0.01719,
+    "sim_frictionloss": 0.02,
+    "sim_dt": 0.002,
+    "sim_nframes": 10,
+    "sim_inertia": [
+      9.299089285811283e-05,
+      5.5148320926853066e-05,
+      9.299089285811283e-05,
+      5.5148320926853066e-05,
+      9.523596178939717e-05,
+      5.5148320926853066e-05,
+      9.523596178939717e-05,
+      5.5148320926853066e-05
+    ]
+  },
+  "joint_ranges": [
+    {
+      "joint": "LF_shoulder",
+      "sim_min_deg": 4.522157669067383,
+      "sim_max_deg": 75.0,
+      "firmware_clamp_deg": [
+        -200.0,
+        80.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "LF_elbow",
+      "sim_min_deg": -50.71683406829834,
+      "sim_max_deg": 21.308069229125977,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RF_shoulder",
+      "sim_min_deg": 2.088438034057617,
+      "sim_max_deg": 75.0,
+      "firmware_clamp_deg": [
+        -200.0,
+        80.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RF_elbow",
+      "sim_min_deg": -51.00480556488037,
+      "sim_max_deg": 25.537424087524414,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "LB_hip",
+      "sim_min_deg": 51.924254417419434,
+      "sim_max_deg": 109.99999713897705,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "LB_knee",
+      "sim_min_deg": -46.24749732017517,
+      "sim_max_deg": 69.20659828186035,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RB_hip",
+      "sim_min_deg": 47.179102420806885,
+      "sim_max_deg": 107.27387619018555,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    },
+    {
+      "joint": "RB_knee",
+      "sim_min_deg": -40.02285611629486,
+      "sim_max_deg": 90.00000047683716,
+      "firmware_clamp_deg": [
+        -80.0,
+        200.0
+      ],
+      "clamped_fraction": 0.0
+    }
+  ],
+  "velocity_estimate": [
+    {
+      "corr": 0.989900261833983,
+      "rmse": 0.03615033163898538,
+      "true_std": 0.24893368780612946
+    },
+    {
+      "corr": 0.9999999999999224,
+      "rmse": 7.699339383988119e-08,
+      "true_std": 0.1952473372220993
+    },
+    {
+      "corr": 0.9914870253575547,
+      "rmse": 0.03364946698283473,
+      "true_std": 0.2498520314693451
+    },
+    {
+      "corr": 0.9999999999999309,
+      "rmse": 7.180161380842808e-08,
+      "true_std": 0.19218963384628296
+    },
+    {
+      "corr": 0.9999999999991147,
+      "rmse": 3.056579441181463e-07,
+      "true_std": 0.22950732707977295
+    },
+    {
+      "corr": 0.9999999999999609,
+      "rmse": 7.525857954600318e-08,
+      "true_std": 0.2639223039150238
+    },
+    {
+      "corr": 0.9999999999990468,
+      "rmse": 3.1475751273784857e-07,
+      "true_std": 0.2270553559064865
+    },
+    {
+      "corr": 0.9999999999999624,
+      "rmse": 8.137778200607596e-08,
+      "true_std": 0.2907785177230835
+    }
+  ]
+}

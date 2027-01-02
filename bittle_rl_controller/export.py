@@ -45,7 +45,7 @@ MAGIC, VERSION, VERSION_PAWS = b"BRLP", 2, 3
 NAME_LEN = 32
 FIRMWARE_BLOB_MAX = 0x20000    # POLICY_SLOT_BYTES in firmware/*/policy_store.h
 TEST_STEPS = (0, 50, 125, 249)
-FIRMWARE_OBS_SIZES = (39, 40, 41)  # 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm); + model.ik_lean
+FIRMWARE_OBS_SIZES = (39, 40, 41, 44)  # 44: model.ik_leg_clocks, 40: with the body height (command.drop_max_cm > 0), 41: + higher steps (lift_max_cm); + model.ik_lean
 
 
 @dataclasses.dataclass
@@ -136,8 +136,8 @@ def build_pack(run_dir, ckpt=None):
     paws = mdl.get("ik_mode", "params") == "paws"
     if float(mdl.get("control_hz", 50)) != 50 or mdl.get("ik_level"):
         raise ValueError(f"the firmware can't run control_hz {mdl.get('control_hz')} / ik_level {mdl.get('ik_level')} yet")
-    if mdl.get("ik_march") or mdl.get("ik_loop") or mdl.get("ik_leg_clocks") or float(mdl.get("ik_step_range_cm", 0.0)) not in (0.0, float(mdl.get("ik_paw_range_cm", 2.0))):
-        raise ValueError("the firmware can't run model.ik_march / ik_loop / ik_leg_clocks / ik_step_range_cm yet")
+    if mdl.get("ik_march") or mdl.get("ik_loop") or (mdl.get("ik_leg_clocks") and mdl.get("ik_rhythm")) or float(mdl.get("ik_step_range_cm", 0.0)) not in (0.0, float(mdl.get("ik_paw_range_cm", 2.0))):
+        raise ValueError("the firmware can't run model.ik_march / ik_loop / ik_step_range_cm yet, nor ik_leg_clocks with ik_rhythm")
     if paws and not (float(c.get("drop_max_cm", 0.0)) > 0 and float(c.get("lift_max_cm", 0.0)) > 0):
         raise ValueError("model.ik_mode paws: the firmware needs command.drop_max_cm and command.lift_max_cm > 0")
     if abs(float(c["obs_scale"]) - fm.CMD_OBS_SCALE) > 1e-9:
@@ -186,6 +186,7 @@ def build_pack(run_dir, ckpt=None):
         ik["lag"] = [float(mdl.get("ik_lag", 0.25)), float(mdl.get("ik_lag_gain", 1.0))]
         ik["average"] = bool(mdl.get("ik_average", False))
         ik["rhythm"] = bool(mdl.get("ik_rhythm", False))
+        ik["clocks"] = float(mdl.get("ik_leg_clocks", 0.0))
         ik["paws"] = {"range_cm": float(mdl["ik_paw_range_cm"]), "rate_s": float(mdl["ik_paw_rate_s"]),
                       "swing_h_cm": [float(v) for v in mdl["ik_swing_h_cm"]]}
     step = f"@{ckpt}" if ckpt else ""
@@ -273,6 +274,8 @@ def write_header(pack: PolicyPack, path, source=""):
                 f"#define IK_LAG_GAIN {_cf(pack.ik['lag'][1])}   // way per cycle it gives, against 0.25"]),
             *(["#define IK_AVERAGE 1   // every network output averaged with the one before (model.ik_average)"] if pack.ik.get("average") else []),
             *(["#define IK_RHYTHM 1   // one more output: the rhythm of all legs"] if pack.ik.get("rhythm") else []),
+            *([] if not pack.ik.get("clocks") else [
+                f"#define IK_LEG_CLOCKS {_cf(pack.ik['clocks'])}   // every leg has its own clock, up to this share faster or slower than the gait"]),
             f"#define IK_PAW_RANGE_CM {_cf(pack.ik['paws']['range_cm'])}   // paw corrections: +- this, full range in IK_PAW_RATE_S",
             f"#define IK_PAW_RATE_S {_cf(pack.ik['paws']['rate_s'])}",
             f"#define IK_SWING_H_FRONT {_cf(pack.ik['paws']['swing_h_cm'][0])}   // swing height without R2 [cm]",

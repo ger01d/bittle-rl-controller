@@ -34,8 +34,12 @@
   `model.solver_steps: 8`: with 4, the fast simulation makes the robot fall by mistake.
 * **The network makes the steps itself** (experiment, `configs/bittle_loops_64.yaml`): with `model.ik_march` the basic gait only lifts the
   paws on the spot, as ANYmal's. It learned to tremble along at 8 Hz instead of walking. `configs/bittle_shape_64.yaml` (`model.ik_loop`):
-  the network shapes the loops and the rhythm, the step clock draws them. `configs/bittle_clocks_64.yaml` (`model.ik_leg_clocks`): the
-  complete basic gait, and every leg has its own clock, as ANYmal's. Simulation only, the firmware can't run any of them yet.
+  the network shapes the loops and the rhythm, the step clock draws them. Simulation only, the firmware can't run
+  these two.
+* **New policy `pretrained/bittle_clocks_64`: every leg has its own clock** (`model.ik_leg_clocks`, `configs/bittle_clocks_64.yaml`), as
+  ANYmal's: the basic gait of `bittle_calm_64`, but each leg runs up to 50 % faster or slower, so the network finds the footfall order
+  itself. 44 inputs, 12 outputs, firmware `IK_LEG_CLOCKS`. An alternative to `bittle_calm_64`, not its successor: more natural,
+  weaker on stairs. Checked in simulation and on an emulated ESP32, **not yet on a robot**.
 * **Film of a training:** `python -m tools.film` draws the robots at several stages of a training, to the horizon.
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
