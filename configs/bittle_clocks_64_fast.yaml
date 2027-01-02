@@ -1,0 +1,6 @@
+# Experiment: bittle_clocks_64 with up to 0.30 m/s without R2 (0.20 before). bittle_clocks_64 itself walks straight at 0.28 m/s when asked
+# for 0.30, but no curves. At 0.30 m/s the basic gait runs at its shortest cycle (T_MIN, 0.4 s). With R2 as before: 0.03 .. 0.08 m/s.
+extends: bittle_clocks_64.yaml
+description: "bittle_clocks_64_fast: every leg with its own clock, up to 0.30 m/s"
+command:
+  vx_range: [0.03, 0.30]
