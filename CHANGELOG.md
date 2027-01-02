@@ -42,7 +42,10 @@
   weaker on stairs and with a bad motion sensor. Checked in simulation and on an emulated ESP32, **not yet on a robot**.
 * **Faster, and time in the air** (experiments): `configs/bittle_clocks_64_fast.yaml` trains up to 0.30 m/s; `configs/bittle_clocks_64_air.yaml`
   (`model.ik_air_time`) has one more output, how long the paws are in the air (0.2 .. 0.5 of the cycle), so that the network can also trot.
-  Simulation only, the firmware can't run `ik_air_time` yet.
+  Simulation only, the firmware can't run `ik_air_time` yet. Result (2 seeds each, 12 runs on the 6 m track; `bittle_clocks_64` 10, its
+  seed 2 0): up to 0.30 m/s 4 and 3, with time in the air 0 and 2, the same up to 0.20 m/s (`bittle_clocks_64_air_20.yaml`) 0 and 0. Good in
+  fast curves, but none climbs well; the networks choose 0.20 .. 0.25, hardly ever more. Above about 0.25 m/s all of them, and `bittle_calm_64`,
+  come close to a trot anyway.
 * **Film of a training:** `python -m tools.film` draws the robots at several stages of a training, to the horizon.
 * An upload that breaks off no longer leaves bytes behind that the robot could read as commands.
 * New setting `network.state_dependent_std`: `false` trains the exploration noise as one number per action instead of
