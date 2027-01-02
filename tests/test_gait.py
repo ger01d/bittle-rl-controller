@@ -138,3 +138,19 @@ def test_lean_moves_the_stance_centres():
     p = np.asarray(g.params_ff_residual(jp.float32(0.08), jp.float32(0.0), jp.array([0.0] * 9 + [1.0, -1.0])))
     np.testing.assert_allclose(p[9:], [g.LEAN_FWD_MAX, -g.LEAN_SIDE_MAX])
     np.testing.assert_allclose(np.asarray(g.params_to_norm(jp.asarray(p)))[9:], [1.0, -1.0], atol=1e-6)
+
+
+def test_march_only_lifts_the_paws():
+    """stride 0 (model.ik_march): without the network the paws go up and down on the spot; its forward output moves them as before."""
+    prm, off = jp.array([3.5] * 4 + [1.0, 1.3, 1.0, 0.25, 0.34]), g.gait_offsets(1.0, 0.34)
+
+    def paws(ph, **kw):
+        q = np.radians(np.asarray(g.joint_deg(ph, prm, CX, CH, off, **kw)).reshape(4, 2) + [90.0, -90.0])
+        return np.stack([g.UPPER_CM * np.cos(q[:, 0]) + g.LOWER_CM * np.cos(q.sum(1)),
+                         -g.UPPER_CM * np.sin(q[:, 0]) - g.LOWER_CM * np.sin(q.sum(1))], 1)
+
+    full, march, moved = (np.array([paws(ph, **kw) for ph in np.linspace(0, 1, 41)])
+                          for kw in ({}, {"stride": 0.0}, {"stride": 0.0, "paw_x": jp.array([1.0, -2.0, 3.0, 0.0])}))
+    assert np.ptp(full[..., 0], axis=0).min() > 6.0 and np.ptp(march[..., 0], axis=0).max() < 1e-3
+    np.testing.assert_allclose(march[..., 1], full[..., 1], atol=1e-3)
+    np.testing.assert_allclose(moved[..., 0] - march[..., 0], np.tile([1.0, -2.0, 3.0, 0.0], (41, 1)), atol=1e-3)

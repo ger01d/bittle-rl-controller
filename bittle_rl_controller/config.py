@@ -159,6 +159,9 @@ DEFAULTS = {
                                        # the corrections come 10 ms later
         "ik_rhythm": False,            # "paws": one more output (rhythm +- 40 %, the step length follows, so the speed stays) and one more input
         "ik_paw_range_cm": 2.0,        # "paws": largest paw correction, both directions
+        "ik_march": False,             # "paws": the basic gait only lifts the paws in turn, on the spot (as in Lee et al. 2020); the steps
+                                       # forward and back come from the network alone
+        "ik_step_range_cm": 0.0,       # "paws": range of the forward / backward outputs if it differs; 0 = ik_paw_range_cm
         "ik_paw_rate_s": 0.15,         # time for a paw correction to move through its full range [s]
         "ik_swing_h_cm": [1.5, 2.0],   # "paws": normal swing height front, rear (R2 still ends at the same height)
         "ik_level": False,             # "paws": paw targets are turned back by the body's pitch, so the paws stay below

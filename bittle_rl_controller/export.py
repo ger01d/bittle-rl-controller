@@ -136,6 +136,8 @@ def build_pack(run_dir, ckpt=None):
     paws = mdl.get("ik_mode", "params") == "paws"
     if float(mdl.get("control_hz", 50)) != 50 or mdl.get("ik_level"):
         raise ValueError(f"the firmware can't run control_hz {mdl.get('control_hz')} / ik_level {mdl.get('ik_level')} yet")
+    if mdl.get("ik_march") or float(mdl.get("ik_step_range_cm", 0.0)) not in (0.0, float(mdl.get("ik_paw_range_cm", 2.0))):
+        raise ValueError("the firmware can't run model.ik_march / ik_step_range_cm yet")
     if paws and not (float(c.get("drop_max_cm", 0.0)) > 0 and float(c.get("lift_max_cm", 0.0)) > 0):
         raise ValueError("model.ik_mode paws: the firmware needs command.drop_max_cm and command.lift_max_cm > 0")
     if abs(float(c["obs_scale"]) - fm.CMD_OBS_SCALE) > 1e-9:

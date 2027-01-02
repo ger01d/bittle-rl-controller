@@ -222,11 +222,13 @@ def swing_heights(params, lift=None):
     return jp.stack([front, front, rear, rear])
 
 
-def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None, paw_x=0.0, paw_up=0.0, heights=None, pitch=None):
+def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None, paw_x=0.0, paw_up=0.0, heights=None, pitch=None,
+              stride=1.0):
     """Global phase (cycles), the 9 (+ lean) gait parameters, leg offsets[, lift cm] -> 8 joint angles [deg], env order.
     paw_x, paw_up [cm, per leg]: paw corrections forward and up (leg shorter), in the air and on the ground.
     heights: swing height per leg instead of swing_heights(). pitch [rad, + = nose down]: the paw targets are turned back
-    by the body's pitch, so they stay below the shoulders / hips as seen from gravity."""
+    by the body's pitch, so they stay below the shoulders / hips as seen from gravity. stride: share of the gait's own step
+    length, 0 = it only lifts the paws on the spot."""
     if params.shape[0] > N_PARAMS:          # lean forward / backward: the body moves over the paws
         centre_x = centre_x - params[N_PARAMS]
     if params.shape[0] > N_PARAMS + 1:      # lean sideways: lower on one side
@@ -235,7 +237,7 @@ def joint_deg(phase, params, centre_x, centre_h, offsets, lift=None, paw_x=0.0, 
     lon, ver = gait_path(p, params[7])
     L = params[0:4]
     H = swing_heights(params, lift) if heights is None else heights
-    x = centre_x + L * lon + paw_x
+    x = centre_x + stride * L * lon + paw_x
     h = centre_h - H * ver - paw_up
     if pitch is not None:
         c, s = jp.cos(pitch), jp.sin(pitch)
